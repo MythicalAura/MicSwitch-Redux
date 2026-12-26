@@ -72,20 +72,22 @@ namespace MicSwitch.Tests.Services
         }
 
         [Test]
-        public void ShouldNotPropagateChangesWhenSynchronizationIsDisabled()
+        public void ShouldPropagateMuteButGateVolumeWhenSynchronizationIsDisabled()
         {
-            // SynchronizationIsEnabled defaults to false
+            // SynchronizationIsEnabled defaults to false: Mute is always propagated to the devices
+            // (see IMMDeviceController docs), while Volume stays gated by the synchronization flag
             var device = CreateDevice("dev-1");
             devices.Add(device);
 
             controller.Mute = true;
             controller.Volume = 0.5f;
-            device.Mute.ShouldBeNull();
-            device.Volume.ShouldBeNull();
+            device.Mute.ShouldBe(true);    // mute reaches the device even with sync off
+            device.Volume.ShouldBeNull();  // volume is gated
 
+            // once synchronization is on, volume propagates too
             controller.SynchronizationIsEnabled = true;
-            controller.Mute = false;
-            device.Mute.ShouldBe(false);
+            controller.Volume = 0.7f;
+            device.Volume.ShouldBe(0.7f);
         }
 
         [Test]
@@ -103,31 +105,45 @@ namespace MicSwitch.Tests.Services
         }
 
         [Test]
-        public void ShouldNotPropagateDeviceChangesBackWhenSynchronizationIsDisabled()
+        public void ShouldReflectDeviceMuteBackButGateVolumeWhenSynchronizationIsDisabled()
         {
-            // The device -> controller direction is gated the same way as the controller ->
-            // device direction: with synchronization disabled the collection must not rewrite
-            // its own Mute/Volume from a device that changes behind its back
-            // (SynchronizationIsEnabled defaults to false)
+            // Mute is always reflected back to the collection (see IMMDeviceController docs), while
+            // Volume stays gated by the synchronization flag (SynchronizationIsEnabled defaults to false)
             var device = CreateDevice("dev-1");
             devices.Add(device);
 
             device.Mute = true;
             device.Volume = 0.3f;
-            controller.Mute.ShouldBeNull();
-            controller.Volume.ShouldBeNull();
+            controller.Mute.ShouldBe(true);    // mute reflects back even with sync off
+            controller.Volume.ShouldBeNull();  // volume is gated
 
-            // once synchronization is on, the same changes propagate again
-            controller.SynchronizationIsEnabled = true;
+            // and an un-mute reflects back too
             device.Mute = false;
             controller.Mute.ShouldBe(false);
         }
 
         [Test]
-        public void ShouldNotApplyCollectionStateToNewlyJoinedDeviceWhenSynchronizationIsDisabled()
+        public void ShouldPropagateExternalDeviceMuteToAllDevicesWhenSynchronizationIsDisabled()
         {
-            // A device joining while synchronization is off keeps its own state: the collection
-            // neither pushes its snapshot to the new device nor would it receive updates for it
+            // Accepted consequence of always applying Mute: a device muted outside MicSwitch in
+            // All-devices mode reflects back to the collection, which then mutes the other devices too
+            var dev1 = CreateDevice("dev-1");
+            var dev2 = CreateDevice("dev-2");
+            devices.Add(dev1);
+            devices.Add(dev2);
+
+            dev1.Mute = true;   // external mute of a single device
+
+            controller.Mute.ShouldBe(true);
+            dev2.Mute.ShouldBe(true);   // cascades to the other device
+        }
+
+        [Test]
+        public void ShouldApplyMuteButNotVolumeToNewlyJoinedDeviceWhenSynchronizationIsDisabled()
+        {
+            // A device joining while synchronization is off inherits the collection's Mute (always
+            // applied, see IMMDeviceController docs) but keeps its own volume, since volume is only
+            // synchronized when the flag is on
             controller.Mute = true;
             controller.Volume = 0.5f;
 
@@ -135,8 +151,8 @@ namespace MicSwitch.Tests.Services
             devices.Add(device);
 
             device.SynchronizationIsEnabled.ShouldBeFalse();
-            device.Mute.ShouldBeNull();
-            device.Volume.ShouldBeNull();
+            device.Mute.ShouldBe(true);    // mute is inherited even with sync off
+            device.Volume.ShouldBeNull();  // volume is gated
         }
 
         [Test]

@@ -114,6 +114,9 @@ namespace MicSwitch.Tests.Services
             // the cancellation token gates the queued work: the playback delegate never runs,
             // so no COM endpoint or WaveOut device is created
             task.IsCanceled.ShouldBeTrue();
+            // and the cancellation check runs before the sound-library load, so a cancelled play
+            // does no I/O at all
+            soundLibrary.Verify(x => x.TryToLoadSourceByName("Beep300", out It.Ref<byte[]>.IsAny), Times.Never);
         }
 
         [Test]

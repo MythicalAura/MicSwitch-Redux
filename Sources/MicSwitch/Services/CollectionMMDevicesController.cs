@@ -23,22 +23,17 @@ namespace MicSwitch.Services
                 .OnItemAdded(newDevice =>
                 {
                     newDevice.SynchronizationIsEnabled = SynchronizationIsEnabled;
-                    if (!SynchronizationIsEnabled)
-                    {
-                        // Synchronization is off: the collection neither pushes its state to devices nor
-                        // pulls theirs back, so the new device keeps its own state instead of inheriting a
-                        // snapshot it would never receive updates for
-                        Log.Debug(() => $"New device {newDevice.DeviceId} detected in All devices mode, synchronization is disabled, keeping its own state");
-                        return;
-                    }
-
-                    Log.Debug(() => $"New device {newDevice.DeviceId} detected in All devices mode, assigning following parameters: {new {Mute, VolumePercent = Volume}}");
+                    // Mute is always applied to the new device (see IMMDeviceController docs) - muting must
+                    // stay responsive regardless of the volume-control flag. Volume is only inherited when
+                    // synchronization is on; with it off the device keeps its own volume instead of inheriting
+                    // a snapshot it would never receive updates for
+                    Log.Debug(() => $"New device {newDevice.DeviceId} detected in All devices mode (sync: {SynchronizationIsEnabled}), assigning Mute={Mute}, Volume={Volume}");
                     if (Mute != null)
                     {
                         SetMuteSafe(Log, newDevice, Mute);
                     }
 
-                    if (Volume != null)
+                    if (SynchronizationIsEnabled && Volume != null)
                     {
                         SetVolumeSafe(Log, newDevice, Volume);
                     }
@@ -55,9 +50,11 @@ namespace MicSwitch.Services
                 }, Log.HandleUiException)
                 .AddTo(Anchors);
 
+            // Mute is always propagated to the devices (see IMMDeviceController docs): the volume-control
+            // flag gates volume synchronization only, muting must stay responsive for push-to-talk /
+            // push-to-mute hotkeys
             this.WhenAnyValue(x => x.Mute)
                 .Skip(1)
-                .EnableIf(this.WhenAnyValue(y => y.SynchronizationIsEnabled))
                 .SubscribeSafe(mute =>
                 {
                     Log.Debug(() => $"Setting {nameof(Mute)} to {mute} for {devices.Count}");
@@ -68,7 +65,8 @@ namespace MicSwitch.Services
             devices.ToObservableChangeSet()
                 .WhenPropertyChanged(x => x.Mute, notifyOnInitialValue: false)
                 .Do(x => Log.Debug(() => $"Device {x.Sender} {nameof(x.Sender.Mute)} has changed to {x.Value}"))
-                .Where(_ => SynchronizationIsEnabled)
+                // Mute is always reflected back (see IMMDeviceController docs) - the collection's Mute must
+                // track the devices even when volume synchronization is off
                 .Subscribe(x => { Mute = x.Value; }, Log.HandleUiException)
                 .AddTo(Anchors);
 

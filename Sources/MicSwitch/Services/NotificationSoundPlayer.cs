@@ -36,6 +36,15 @@ namespace MicSwitch.Services
         public Task Play(string notificationName, float volume, WaveOutDevice outputDevice, CancellationToken cancellationToken)
         {
             Guard.ArgumentNotNull(notificationName, nameof(notificationName));
+            // Check the token first: an already-cancelled play must not do any work (sound-library
+            // load, logging) and must not schedule anything at all - StartNew's own cancellation
+            // transition is asynchronous, so the caller could otherwise observe a WaitingToRun task
+            // that never plays
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromCanceled(cancellationToken);
+            }
+
             if (!TryToLoadNotification(notificationName, out var waveData) || waveData.Length == 0)
             {
                 Log.Warn($"Unknown or empty notification - {notificationName}, skipping playback");
@@ -45,13 +54,6 @@ namespace MicSwitch.Services
             var deviceNumber = ResolveDeviceNumber(outputDevice);
             var deviceName = outputDevice?.Name;
             Log.Debug(() => $"Playing notification '{notificationName}' ({waveData.Length}b) on output '{deviceName}' (device number: {deviceNumber}, volume: {volume})");
-            // The token gates the queued work too: an already-cancelled token must not schedule
-            // anything at all (StartNew's own cancellation transition is asynchronous, so the
-            // caller could observe a WaitingToRun task that never plays)
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return Task.FromCanceled(cancellationToken);
-            }
 
             return Task.Factory.StartNew(
                 () => PlayInternal(notificationName, waveData, volume, deviceNumber, deviceName, cancellationToken),
@@ -68,13 +70,17 @@ namespace MicSwitch.Services
                 using var waveStream = new WaveFileReader(rawStream);
                 using var blockAlignedStream = new BlockAlignReductionStream(waveStream);
 
-                // The endpoint the notification sounds near: the named one when it resolves, the
-                // default render endpoint otherwise. Guarded for the whole playback because the audio
-                // stack on some machines resets its master volume when a playback session starts
-                // (see EndpointVolumeGuard)
+                // Guard the endpoint the notification actually sounds on for the whole playback,
+                // because the audio stack on some machines resets its master volume when a playback
+                // session starts (see EndpointVolumeGuard). That is the selected device when it
+                // resolves and is played directly; when playback falls back to the waveOut mapper's
+                // default (deviceNumber <= 0: the CoreAudioOnly marker or the default device), the
+                // default render endpoint is what plays and must be guarded instead
                 using var deviceEnumerator = new MMDeviceEnumerator();
-                var renderEndpoint = ResolveRenderEndpoint(deviceEnumerator, deviceName)
-                                     ?? deviceEnumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                var renderEndpoint = deviceNumber <= 0
+                    ? deviceEnumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia)
+                    : ResolveRenderEndpoint(deviceEnumerator, deviceName)
+                      ?? deviceEnumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
 
                 // Always the legacy waveOut mapper, the same path the notification preview uses:
                 // starting a WASAPI session on some machines (USB audio drivers, virtual-audio
@@ -111,7 +117,7 @@ namespace MicSwitch.Services
         {
             player.Init(waveStream);
             player.Volume = volume;
-            var playbackAnchor = new ManualResetEvent(false);
+            using var playbackAnchor = new ManualResetEvent(false);
             EventHandler<StoppedEventArgs> playbackStoppedHandler = (sender, args) => playbackAnchor.Set();
             try
             {

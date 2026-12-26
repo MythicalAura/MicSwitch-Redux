@@ -5,6 +5,23 @@ All notable changes to **MicSwitch-Revamped** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7] - 2026-12-27
+
+### Fixed
+- **All-devices mute**: muting in "All devices" mode now always reaches the devices, even with
+  "Enable microphone volume control" off (the default) - previously the UI could show muted
+  while the microphones stayed live. The volume-control flag now only gates volume, as
+  documented, so muting stays responsive for push-to-talk / push-to-mute hotkeys. A device
+  muted outside MicSwitch now mutes the rest in All-devices mode.
+- **Per-device settings**: clearing a device's hotkeys (or resetting its mute mode) no longer
+  deletes the device's other per-device settings - both save paths now share one "is this entry
+  empty" rule that accounts for every stored value (hotkeys, flags, mute mode, initial state).
+- **Notification volume guard**: when the selected output device isn't exposed to the legacy
+  waveOut mapper and playback falls back to the default device, the guard now protects the
+  default device (the one actually playing) instead of the selected one.
+- **Notification playback**: a cancelled playback no longer loads the sound file first, and the
+  per-playback synchronization handle is now disposed.
+
 ## [0.1.6] - 2026-12-26
 
 ### Fixed

@@ -236,30 +236,13 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         }
 
         // The editor round-trip (Load -> Properties -> throttled save) fires on every device switch
-        // and config reload: only persist when at least one slot has a real gesture, otherwise
-        // unbound devices would accumulate inert all-"None" entries (and phantom "(disconnected)"
-        // combo suggestions later on)
-        var anyBound = hotkeySlots.Any(
-            slot => slot.Editor.Key is { IsEmpty: false } || slot.Editor.AlternativeKey is { IsEmpty: false } ||
-                    // Suppress/ignore-modifiers are per-device settings as well: a slot without a
-                    // gesture but with non-default flags must still be persisted
-                    slot.Editor.SuppressKey || slot.Editor.IgnoreModifiers);
-
+        // and config reload: persist the editors' current state, then drop the entry entirely when
+        // nothing is left worth storing - unbound devices would otherwise accumulate inert all-"None"
+        // entries (and phantom "(disconnected)" combo suggestions later on). A device keeps its entry
+        // as long as any slot, flag or mode/initial-state override is set, so clearing the hotkeys
+        // alone no longer deletes the device's other per-device settings
         var config = hotkeyConfigProvider.ActualConfig.CloneJson();
         var bindings = config.DeviceHotkeys ??= new Dictionary<string, DeviceHotkeyBindings>();
-
-        if (!anyBound)
-        {
-            if (bindings.TryGetValue(DeviceId.LineId, out var existing))
-            {
-                // All gestures for this device were cleared: drop the entry instead of storing "None"s
-                bindings.Remove(DeviceId.LineId);
-                ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, config, Log, "Per-device hotkey bindings");
-                Log.Debug(() => $"Per-device hotkey bindings of '{DeviceId.LineId}' were cleared (no gestures left)");
-            }
-
-            return;
-        }
 
         if (!bindings.TryGetValue(DeviceId.LineId, out var entry))
         {
@@ -269,6 +252,18 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         foreach (var slot in hotkeySlots)
         {
             slot.Set(entry, slot.Editor.Properties);
+        }
+
+        if (entry.IsEmpty())
+        {
+            if (bindings.ContainsKey(DeviceId.LineId))
+            {
+                bindings.Remove(DeviceId.LineId);
+                ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, config, Log, "Per-device hotkey bindings");
+                Log.Debug(() => $"Per-device hotkey bindings of '{DeviceId.LineId}' were cleared (nothing left to store)");
+            }
+
+            return;
         }
 
         bindings[DeviceId.LineId] = entry;
@@ -323,9 +318,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
             {
                 entry.MuteMode = muteOverride;
                 entry.InitialMicrophoneState = stateOverride;
-                if (muteOverride == null && stateOverride == null && !HasGestureBindings(entry))
+                if (entry.IsEmpty())
                 {
-                    // Nothing left worth storing: drop the entry instead of keeping an inert record
+                    // Nothing left worth storing (no gestures, flags or mode/initial-state overrides):
+                    // drop the entry instead of keeping an inert record
                     bindings.Remove(DeviceId.LineId);
                 }
             }
@@ -337,12 +333,6 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
 
         hotkeyConfig.EnableAdvancedHotkeys = IsEnabled;
         ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, hotkeyConfig, Log, "Mute mode/initial state");
-    }
-
-    private static bool HasGestureBindings(DeviceHotkeyBindings entry)
-    {
-        return new[] { entry.Hotkey, entry.HotkeyForToggle, entry.HotkeyForMute, entry.HotkeyForUnmute, entry.HotkeyForPushToTalk, entry.HotkeyForPushToMute }
-            .Any(x => !string.IsNullOrWhiteSpace(x?.Key) || !string.IsNullOrWhiteSpace(x?.AlternativeKey));
     }
 
     private void RefreshSelectableDevices()

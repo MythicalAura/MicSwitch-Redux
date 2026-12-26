@@ -32,5 +32,24 @@ namespace MicSwitch.Modularity
         ///     Per-device override of the global initial microphone state; null means "use the global value"
         /// </summary>
         public MicrophoneState? InitialMicrophoneState { get; set; }
+
+        /// <summary>
+        ///     True when the entry carries nothing worth storing: every hotkey slot is unbound with
+        ///     default flags, and neither per-device override is set. Both save paths use this so a
+        ///     device's entry is only dropped when it is genuinely empty - clearing one kind of
+        ///     setting must not delete the device's other overrides.
+        /// </summary>
+        public bool IsEmpty()
+        {
+            return IsSlotEmpty(Hotkey) && IsSlotEmpty(HotkeyForToggle) && IsSlotEmpty(HotkeyForMute) &&
+                   IsSlotEmpty(HotkeyForUnmute) && IsSlotEmpty(HotkeyForPushToTalk) && IsSlotEmpty(HotkeyForPushToMute) &&
+                   MuteMode == null && InitialMicrophoneState == null;
+        }
+
+        private static bool IsSlotEmpty(HotkeyConfig slot)
+        {
+            return string.IsNullOrWhiteSpace(slot?.Key) && string.IsNullOrWhiteSpace(slot?.AlternativeKey) &&
+                   !(slot?.Suppress ?? false) && !(slot?.IgnoreModifiers ?? false);
+        }
     }
 }
