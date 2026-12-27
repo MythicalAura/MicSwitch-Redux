@@ -710,6 +710,49 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
             hotkeyConfigProvider.ActualConfig.MuteMode.ShouldBe(MuteMode.ToggleMute);
         }
 
+        [Test]
+        public void ShouldReloadEditorsToTheStoredBindingWhenTheResetSaveFails()
+        {
+            // the config already holds an entry for A, so the reset has something to wipe
+            var initial = new MicSwitchHotkeyConfig();
+            initial.DeviceHotkeys[deviceA.LineId] = new DeviceHotkeyBindings
+            {
+                Hotkey = new HotkeyConfig { Key = "M" }
+            };
+            hotkeyConfigProvider.Replace(initial);
+            vm.DeviceId = deviceA;
+
+            // an edit on A is pending in its throttle window, then a reset whose save throws:
+            // the reset already discarded the pending edit, so without failure handling the
+            // exception skips the reloads and leaves the editors stale on N while the persisted
+            // config still holds M
+            Key? editorKeyAfterReset = null;
+            using var barrier = new ManualResetEventSlim(false);
+            uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
+            {
+                vm.Hotkey.Key = new HotkeyGesture(Key.N);
+                hotkeyConfigProvider.ThrowOnNextSave = true;
+                vm.ResetAllHotkeysCommand.Execute(null);
+
+                editorKeyAfterReset = vm.Hotkey.Key.Key;
+                barrier.Set();
+                return Disposable.Empty;
+            });
+
+            barrier.Wait(TimeSpan.FromSeconds(5))
+                .ShouldBeTrue("the UI scheduler did not run the edit + reset work item in time");
+
+            // the injected failure was consumed by the reset save; the discarded pending edit
+            // was not saved and the stored M entry is still there
+            hotkeyConfigProvider.ThrowOnNextSave.ShouldBeFalse();
+            hotkeyConfigProvider.SaveCount.ShouldBe(0);
+            hotkeyConfigProvider.ActualConfig.DeviceHotkeys.ShouldContainKey(deviceA.LineId);
+            hotkeyConfigProvider.ActualConfig.DeviceHotkeys[deviceA.LineId].Hotkey.Key.ShouldBe("M");
+
+            // the reloads still ran and restored the editors to the persisted binding
+            editorKeyAfterReset.ShouldBe(Key.M);
+        }
+
         /// <summary>
         ///     Config provider fake: listenables replay the current value on subscribe and push
         ///     on every save, like the real providers, so the VM's reload/save cascades behave

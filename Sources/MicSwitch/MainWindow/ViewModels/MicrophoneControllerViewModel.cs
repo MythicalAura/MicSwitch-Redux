@@ -404,6 +404,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         var pending = pendingHotkeyBindings.Drain();
         if (pending.Count == 0)
         {
+            // Nothing left to persist (e.g. a reset cleared the buffer while a retry was
+            // scheduled): reset the attempt budget so the next failure starts at the first
+            // delay again instead of continuing from a stale attempt count
+            hotkeySaveRetry.Reset();
             return;
         }
 
@@ -479,6 +483,8 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         // debounce window would otherwise resurrect the entries this reset just wiped when the
         // drain fires. Reset is the latest user intent
         pendingHotkeyBindings.Clear();
+        // The reset supersedes any queued retry of the edits it just discarded
+        hotkeySaveRetry.Reset();
 
         // The mode buffer needs more care: a per-device mode edit lives inside the DeviceHotkeys
         // entry this reset wipes, so it must be discarded like the hotkey edits (a surviving
@@ -491,15 +497,30 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         {
             pendingModeSettings.Capture(lineId, edit);
         }
+        if (!pendingModeSettings.HasPending)
+        {
+            // No spared global edit left to retry: cancel any pending mode retry
+            modeSaveRetry.Reset();
+        }
 
         var config = hotkeyConfigProvider.ActualConfig.CloneJson();
         var hadEntries = config.DeviceHotkeys?.Count > 0;
         config.DeviceHotkeys = new Dictionary<string, DeviceHotkeyBindings>();
         if (hadEntries)
         {
-            // SaveIfChanged rather than a raw Save: an already-empty reset must not emit a
-            // redundant config event (and null -> {} would count as a change)
-            ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, config, Log, "Reset all hotkeys");
+            try
+            {
+                // SaveIfChanged rather than a raw Save: an already-empty reset must not emit a
+                // redundant config event (and null -> {} would count as a change)
+                ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, config, Log, "Reset all hotkeys");
+            }
+            catch (Exception e)
+            {
+                // Same failure-tolerant behavior as the other pipelines: log the failure and
+                // let the reloads below restore the editors to whatever the persisted config
+                // still holds instead of skipping them (the reset itself was not persisted)
+                Log.Warn("Failed to save per-device hotkey reset", e);
+            }
         }
 
         ReloadDeviceHotkeyEditors();
@@ -562,6 +583,9 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         var pending = pendingModeSettings.Drain();
         if (pending.Count == 0)
         {
+            // Nothing left to persist: reset the attempt budget (same reasoning as the hotkey
+            // pipeline's empty drain)
+            modeSaveRetry.Reset();
             return;
         }
 

@@ -460,6 +460,9 @@ namespace MicSwitch.MainWindow.ViewModels
             var pending = pendingNotificationSettings.Drain();
             if (pending.Count == 0)
             {
+                // Nothing left to persist: reset the attempt budget so the next failure starts
+                // at the first delay again instead of continuing from a stale attempt count
+                notificationSaveRetry.Reset();
                 return;
             }
 
