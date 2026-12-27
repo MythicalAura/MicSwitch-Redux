@@ -137,6 +137,16 @@ namespace MicSwitch
 
             try
             {
+                Container.Resolve<IMicSwitchOverlayViewModel>()?.FlushPendingEdits();
+                Log.Debug("Pending overlay config edits were flushed");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Failed to flush pending overlay config edits", ex);
+            }
+
+            try
+            {
                 // Stop the per-device hotkey trackers and release the device controllers they own
                 Container.Resolve<IDeviceHotkeyManager>()?.Dispose();
                 Log.Debug("DeviceHotkeyManager was disposed");

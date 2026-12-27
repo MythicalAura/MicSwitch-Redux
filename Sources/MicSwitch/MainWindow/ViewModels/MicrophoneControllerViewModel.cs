@@ -26,6 +26,16 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
     private readonly ConfigSaveRetry hotkeySaveRetry;
     private readonly ConfigSaveRetry modeSaveRetry;
 
+    // A transiently failed exit flush is retried once after the remaining pipelines ran, so
+    // their successful saves (which clone the config) cannot overwrite the failed pipeline's
+    // re-queued/dirty edits
+    private const int FlushAttempts = 2;
+
+    // Set by the throttled fire-time pipelines when an emission passed: FlushPendingEdits runs
+    // these saves too, so an edit still inside its throttle window is not lost on exit
+    private bool isAdvancedHotkeysFlagDirty;
+    private bool isDeviceSettingsDirty;
+
     // Set while config-driven reloads write their values into the UI: the property emissions those
     // assignments produce are echoes of the config, not user edits, and the save pipelines filter
     // them out instead of scheduling a redundant (or, mid-switch, misdirected) save
@@ -180,14 +190,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         // The advanced-hotkeys flag is global rather than per-device: no capture needed - the
         // fire-time read is always the current value, and config-driven echoes are deduped
         this.ObservableForProperty(x => x.IsEnabled, skipInitial: true)
+            .Do(_ => isAdvancedHotkeysFlagDirty = true)
             .Throttle(ConfigPersistence.ThrottlingTimeout)
             .ObserveOn(uiScheduler)
-            .SubscribeSafe(() =>
-            {
-                var hotkeyConfig = hotkeyConfigProvider.ActualConfig.CloneJson();
-                hotkeyConfig.EnableAdvancedHotkeys = IsEnabled;
-                ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, hotkeyConfig, Log, "Advanced hotkeys flag");
-            }, Log.HandleUiException)
+            .SubscribeSafe(SaveAdvancedHotkeysFlag, Log.HandleUiException)
             .AddTo(Anchors);
 
         // The device/volume settings intentionally keep their fire-time read: the microphone
@@ -198,16 +204,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
                 this.ObservableForProperty(x => x.DeviceId, skipInitial: true).ToUnit(),
                 this.ObservableForProperty(x => x.Volume, skipInitial: true).ToUnit(),
                 this.ObservableForProperty(x => x.VolumeControlIsEnabled, skipInitial: true).ToUnit())
+            .Do(_ => isDeviceSettingsDirty = true)
             .Throttle(ConfigPersistence.ThrottlingTimeout)
             .ObserveOn(uiScheduler)
-            .SubscribeSafe(() =>
-            {
-                var config = configProvider.ActualConfig.CloneJson();
-                config.MicrophoneLineId = DeviceId;
-                config.VolumeControlEnabled = VolumeControlIsEnabled;
-                config.Volume = VolumeControlIsEnabled ? Volume : null;
-                ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Device / volume settings");
-            }, Log.HandleUiException)
+            .SubscribeSafe(SaveDeviceSettings, Log.HandleUiException)
             .AddTo(Anchors);
 
         if (VolumeControlIsEnabled && configProvider.ActualConfig.Volume != null)
@@ -333,18 +333,70 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
     }
 
     /// <summary>
-    ///     Persists any edits still sitting in the hotkey or mode save buffers (inside their
-    ///     throttle window or re-queued after a failed drain). Called by the app on exit: the
-    ///     throttle timers and capped-backoff retries would otherwise never get to run. Pending
-    ///     retries are cancelled; a failed save leaves the edits in the buffer and logs a warning.
+    ///     Persists every edit still pending in this controller: the hotkey/mode save buffers
+    ///     (inside their throttle window or re-queued after a failed drain) and the fire-time
+    ///     advanced-hotkeys/device settings still inside their throttle window. Called by the
+    ///     app on exit: the throttle timers and capped-backoff retries would otherwise never
+    ///     get to run. Pending retries are cancelled; a save that fails transiently is retried
+    ///     once after the remaining pipelines ran, so their successful saves (which clone the
+    ///     config) cannot overwrite the re-queued edits. Whatever still fails after the last
+    ///     attempt stays pending in memory and is logged.
     /// </summary>
     public void FlushPendingEdits()
     {
         isExiting = true;
         hotkeySaveRetry.Cancel();
         modeSaveRetry.Cancel();
-        SavePendingHotkeyBindings();
-        SavePendingModeSettings();
+
+        for (var attempt = 0; attempt < FlushAttempts && HasPendingEdits; attempt++)
+        {
+            TryFlush(nameof(SavePendingHotkeyBindings), SavePendingHotkeyBindings);
+            TryFlush(nameof(SavePendingModeSettings), SavePendingModeSettings);
+            if (isAdvancedHotkeysFlagDirty)
+            {
+                TryFlush(nameof(SaveAdvancedHotkeysFlag), SaveAdvancedHotkeysFlag);
+            }
+            if (isDeviceSettingsDirty)
+            {
+                TryFlush(nameof(SaveDeviceSettings), SaveDeviceSettings);
+            }
+        }
+    }
+
+    private bool HasPendingEdits =>
+        pendingHotkeyBindings.HasPending ||
+        pendingModeSettings.HasPending ||
+        isAdvancedHotkeysFlagDirty ||
+        isDeviceSettingsDirty;
+
+    private void TryFlush(string name, Action flush)
+    {
+        try
+        {
+            flush();
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"Failed to flush {name} on exit, the edits stay pending", e);
+        }
+    }
+
+    private void SaveAdvancedHotkeysFlag()
+    {
+        var hotkeyConfig = hotkeyConfigProvider.ActualConfig.CloneJson();
+        hotkeyConfig.EnableAdvancedHotkeys = IsEnabled;
+        ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, hotkeyConfig, Log, "Advanced hotkeys flag");
+        isAdvancedHotkeysFlagDirty = false;
+    }
+
+    private void SaveDeviceSettings()
+    {
+        var config = configProvider.ActualConfig.CloneJson();
+        config.MicrophoneLineId = DeviceId;
+        config.VolumeControlEnabled = VolumeControlIsEnabled;
+        config.Volume = VolumeControlIsEnabled ? Volume : null;
+        ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Device / volume settings");
+        isDeviceSettingsDirty = false;
     }
 
     private void SavePendingHotkeyBindings()

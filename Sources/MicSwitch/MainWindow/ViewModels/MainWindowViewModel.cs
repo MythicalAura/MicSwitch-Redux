@@ -58,6 +58,15 @@ namespace MicSwitch.MainWindow.ViewModels
         // catch skips scheduling another attempt
         private bool isExiting;
 
+        // A transiently failed exit flush is retried once after the remaining pipeline ran, so
+        // its successful save (which clones the config) cannot overwrite the re-queued/dirty edits
+        private const int FlushAttempts = 2;
+
+        // Set by the throttled main-window-settings pipeline when an emission passed:
+        // FlushPendingEdits runs its save too, so an edit still inside its throttle window is
+        // not lost on exit
+        private bool isMainWindowSettingsDirty;
+
         private static readonly Binder<MainWindowViewModel> Binder = new();
 
         static MainWindowViewModel()
@@ -246,19 +255,10 @@ namespace MicSwitch.MainWindow.ViewModels
                     this.ObservableForProperty(x => x.Top, skipInitial: true).ToUnit(),
                     this.ObservableForProperty(x => x.Left, skipInitial: true).ToUnit(),
                     this.ObservableForProperty(x => x.StartMinimized, skipInitial: true).ToUnit())
+                .Do(_ => isMainWindowSettingsDirty = true)
                 .Throttle(ConfigPersistence.ThrottlingTimeout)
                 .ObserveOn(uiScheduler)
-                .SubscribeSafe(() =>
-                {
-                    var config = configProvider.ActualConfig.CloneJson();
-                    config.StartMinimized = StartMinimized;
-                    config.MinimizeOnClose = MinimizeOnClose;
-                    config.MainWindowBounds = new Rect(Left, Top, Width, Height);
-                    // Config values were applied from the config file itself (e.g. window bounds
-                    // round-trip) - nothing actually changed, skip the redundant write and any
-                    // resulting feedback loop
-                    ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Main configuration");
-                }, Log.HandleUiException)
+                .SubscribeSafe(SaveMainWindowSettings, Log.HandleUiException)
                 .AddTo(Anchors);
 
             viewController.WhenLoaded
@@ -519,16 +519,55 @@ namespace MicSwitch.MainWindow.ViewModels
         }
 
         /// <summary>
-        ///     Persists any notification settings still sitting in the save buffer (inside their
-        ///     throttle window or re-queued after a failed drain). Called by the app on exit: the
-        ///     throttle timer and capped-backoff retry would otherwise never get to run. A pending
-        ///     retry is cancelled; a failed save leaves the edits in the buffer and logs a warning.
+        ///     Persists every edit still pending in the main window: notification settings in the
+        ///     save buffer (inside their throttle window or re-queued after a failed drain) and
+        ///     the fire-time main-window settings still inside their throttle window. Called by
+        ///     the app on exit: the throttle timers and capped-backoff retries would otherwise
+        ///     never get to run. A pending retry is cancelled; a save that fails transiently is
+        ///     retried once after the remaining pipeline ran, so its successful save (which
+        ///     clones the config) cannot overwrite the re-queued edits.
         /// </summary>
         public void FlushPendingEdits()
         {
             isExiting = true;
             notificationSaveRetry.Cancel();
-            SavePendingNotificationSettings();
+
+            for (var attempt = 0; attempt < FlushAttempts && HasPendingEdits; attempt++)
+            {
+                TryFlush(nameof(SavePendingNotificationSettings), SavePendingNotificationSettings);
+                if (isMainWindowSettingsDirty)
+                {
+                    TryFlush(nameof(SaveMainWindowSettings), SaveMainWindowSettings);
+                }
+            }
+        }
+
+        private bool HasPendingEdits =>
+            pendingNotificationSettings.HasPending || isMainWindowSettingsDirty;
+
+        private void TryFlush(string name, Action flush)
+        {
+            try
+            {
+                flush();
+            }
+            catch (Exception e)
+            {
+                Log.Warn($"Failed to flush {name} on exit, the edits stay pending", e);
+            }
+        }
+
+        private void SaveMainWindowSettings()
+        {
+            var config = configProvider.ActualConfig.CloneJson();
+            config.StartMinimized = StartMinimized;
+            config.MinimizeOnClose = MinimizeOnClose;
+            config.MainWindowBounds = new Rect(Left, Top, Width, Height);
+            // Config values were applied from the config file itself (e.g. window bounds
+            // round-trip) - nothing actually changed, skip the redundant write and any
+            // resulting feedback loop
+            ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Main configuration");
+            isMainWindowSettingsDirty = false;
         }
 
         public WindowState WindowState { get; set; }
