@@ -54,6 +54,10 @@ namespace MicSwitch.MainWindow.ViewModels
         // device's, and a capture made in that window would write them under the new device's key
         private bool isNotificationReloadPending;
 
+        // Set by the exit flush: a save failure during exit has nowhere left to retry, so the
+        // catch skips scheduling another attempt
+        private bool isExiting;
+
         private static readonly Binder<MainWindowViewModel> Binder = new();
 
         static MainWindowViewModel()
@@ -507,8 +511,24 @@ namespace MicSwitch.MainWindow.ViewModels
                 }
 
                 Log.Warn($"Failed to save notification settings, re-queued {pending.Count} edit(s) for a retry", e);
-                notificationSaveRetry.ScheduleNextAttempt();
+                if (!isExiting)
+                {
+                    notificationSaveRetry.ScheduleNextAttempt();
+                }
             }
+        }
+
+        /// <summary>
+        ///     Persists any notification settings still sitting in the save buffer (inside their
+        ///     throttle window or re-queued after a failed drain). Called by the app on exit: the
+        ///     throttle timer and capped-backoff retry would otherwise never get to run. A pending
+        ///     retry is cancelled; a failed save leaves the edits in the buffer and logs a warning.
+        /// </summary>
+        public void FlushPendingEdits()
+        {
+            isExiting = true;
+            notificationSaveRetry.Cancel();
+            SavePendingNotificationSettings();
         }
 
         public WindowState WindowState { get; set; }

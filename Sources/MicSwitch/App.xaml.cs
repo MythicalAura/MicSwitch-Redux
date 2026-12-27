@@ -115,6 +115,28 @@ namespace MicSwitch
         {
             try
             {
+                // Persist edits still buffered inside their throttle window or waiting for a
+                // retry: none of those timers get to run once the app is tearing down
+                Container.Resolve<IMicrophoneControllerViewModel>()?.FlushPendingEdits();
+                Log.Debug("Pending microphone controller config edits were flushed");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Failed to flush pending microphone controller config edits", ex);
+            }
+
+            try
+            {
+                Container.Resolve<IMainWindowViewModel>()?.FlushPendingEdits();
+                Log.Debug("Pending main window config edits were flushed");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Failed to flush pending main window config edits", ex);
+            }
+
+            try
+            {
                 // Stop the per-device hotkey trackers and release the device controllers they own
                 Container.Resolve<IDeviceHotkeyManager>()?.Dispose();
                 Log.Debug("DeviceHotkeyManager was disposed");

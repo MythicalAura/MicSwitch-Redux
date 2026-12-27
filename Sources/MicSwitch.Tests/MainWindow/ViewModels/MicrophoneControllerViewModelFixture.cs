@@ -525,6 +525,39 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
         }
 
         [Test]
+        public void ShouldFlushPendingEditsOnExit()
+        {
+            vm.DeviceId = deviceA;
+
+            // Capture a hotkey edit and a mode edit, then flush in the same UI work item before
+            // the 250 ms throttle window can drain them: the exit flush must persist both
+            // synchronously, because the throttle timers never get to run after exit
+            bool? hotkeyPersisted = null;
+            bool? modePersisted = null;
+            using var barrier = new ManualResetEventSlim(false);
+            uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
+            {
+                vm.Hotkey.Key = new HotkeyGesture(Key.N);
+                vm.MuteMode = MuteMode.PushToTalk;
+
+                vm.FlushPendingEdits();
+
+                // asserted inside the work item: a poll after it could just be the throttle's
+                // own 250 ms drain, not the exit flush
+                var hasEntry = hotkeyConfigProvider.ActualConfig.DeviceHotkeys.TryGetValue(deviceA.LineId, out var entry);
+                hotkeyPersisted = hasEntry && entry.Hotkey.Key == "N";
+                modePersisted = hasEntry && entry.MuteMode == MuteMode.PushToTalk;
+                barrier.Set();
+                return Disposable.Empty;
+            });
+
+            barrier.Wait(TimeSpan.FromSeconds(5))
+                .ShouldBeTrue("the UI scheduler did not run the edit + flush work item in time");
+            hotkeyPersisted.ShouldBe(true);
+            modePersisted.ShouldBe(true);
+        }
+
+        [Test]
         public void ShouldKeepPendingGlobalModeEditWhenResettingAllHotkeys()
         {
             // the config already holds an entry for A, so the reset has something to wipe

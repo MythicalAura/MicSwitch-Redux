@@ -37,6 +37,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
     private bool isHotkeyEditorReloadPending;
     private bool isModeReloadPending;
 
+    // Set by the exit flush: a save failure during exit has nowhere left to retry, so the
+    // catch skips scheduling another attempt
+    private bool isExiting;
+
     public MicrophoneControllerViewModel(
         IMMCaptureDeviceProvider deviceProvider,
         IFactory<IMMDeviceControllerEx, IMMDeviceProvider> deviceControllerFactory,
@@ -328,6 +332,21 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         Log.Debug(() => $"Captured per-device hotkey edit for '{DeviceId.LineId}'");
     }
 
+    /// <summary>
+    ///     Persists any edits still sitting in the hotkey or mode save buffers (inside their
+    ///     throttle window or re-queued after a failed drain). Called by the app on exit: the
+    ///     throttle timers and capped-backoff retries would otherwise never get to run. Pending
+    ///     retries are cancelled; a failed save leaves the edits in the buffer and logs a warning.
+    /// </summary>
+    public void FlushPendingEdits()
+    {
+        isExiting = true;
+        hotkeySaveRetry.Cancel();
+        modeSaveRetry.Cancel();
+        SavePendingHotkeyBindings();
+        SavePendingModeSettings();
+    }
+
     private void SavePendingHotkeyBindings()
     {
         var pending = pendingHotkeyBindings.Drain();
@@ -395,7 +414,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
             }
 
             Log.Warn($"Failed to save per-device hotkey bindings, re-queued {pending.Count} edit(s) for a retry", e);
-            hotkeySaveRetry.ScheduleNextAttempt();
+            if (!isExiting)
+            {
+                hotkeySaveRetry.ScheduleNextAttempt();
+            }
         }
     }
 
@@ -547,7 +569,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
             }
 
             Log.Warn($"Failed to save mute mode/initial state edits, re-queued {pending.Count} edit(s) for a retry", e);
-            modeSaveRetry.ScheduleNextAttempt();
+            if (!isExiting)
+            {
+                modeSaveRetry.ScheduleNextAttempt();
+            }
         }
     }
 
