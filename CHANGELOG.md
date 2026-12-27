@@ -25,12 +25,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was consumed by the failure, so the re-queued edits had no trigger left and waited for the next
   user edit or reload - and were lost if the app exited first. Failed drains now retry on a
   capped backoff (1s, 2s, 4s, 8s, 16s) before giving up until the next edit, reload or exit; a
-  successful save resets the backoff. Applies to the hotkey bindings, mute-mode / initial-state
-  and notification-settings pipelines alike.
+  successful save resets the backoff, and an empty drain resets it too so a stale attempt count
+  cannot carry over. Applies to the hotkey bindings, mute-mode / initial-state and
+  notification-settings pipelines alike.
 - **Pending edits lost on exit**: settings edited within the 250 ms debounce window (or waiting
   for a retry) were lost when the app exited, since the throttle timers never got to run. The
-  app now flushes the pending hotkey, mute-mode / initial-state and notification-settings edits
-  when exiting.
+  app now flushes every pending edit when exiting: the hotkey, mute-mode / initial-state and
+  notification-settings save buffers, plus the remaining throttled settings still inside their
+  window (the advanced-hotkeys flag, device/volume settings, main-window settings and overlay
+  configuration). A flush save that fails transiently is retried once after the remaining
+  pipelines ran, so their successful saves cannot overwrite the re-queued edits.
+- **"Reset all hotkeys" left the editors stale when its save failed**: the reset discarded the
+  pending edits and wiped the stored bindings, but an exception from its own save skipped the
+  editor reloads - leaving the UI on the discarded bindings while the config still held them.
+  The save now logs a warning and the reloads always run, restoring the persisted state;
+  resetting also discards the pending retry state of the edits it dropped.
 
 ## [0.1.10] - 2026-12-27
 
