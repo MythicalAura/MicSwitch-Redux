@@ -57,6 +57,11 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
         private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(20);
         private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(3);
 
+        // Ceiling for retry-dependent assertions: the first capped-backoff retry fires ~1 s
+        // after the failed drain (~1.25 s after the edit), so the wait leaves generous headroom
+        // for a busy CI runner while still failing promptly if the retry never comes
+        private static readonly TimeSpan RetryTimeout = TimeSpan.FromSeconds(8);
+
         // Bounded wait for negative assertions: a wrongly-captured edit would reach the throttle
         // and drain within the debounce window, so waiting past it proves the capture never happened
         private static readonly TimeSpan DebounceMargin = TimeSpan.FromMilliseconds(500);
@@ -181,10 +186,11 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
         ///     positive assertion with the throttle's real-time drain instead of sleeping a fixed
         ///     amount: the wait returns as soon as the expected config state lands.
         /// </summary>
-        private static void WaitUntil(Func<bool> condition)
+        private static void WaitUntil(Func<bool> condition, TimeSpan? timeout = null)
         {
+            var ceiling = timeout ?? DrainTimeout;
             var stopwatch = Stopwatch.StartNew();
-            while (!condition() && stopwatch.Elapsed < DrainTimeout)
+            while (!condition() && stopwatch.Elapsed < ceiling)
             {
                 Thread.Sleep(PollInterval);
             }
@@ -429,6 +435,13 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
         {
             vm.DeviceId = deviceA;
 
+            // the next save fails: armed before the edit is scheduled so the edit's throttle
+            // drain cannot win a scheduler-stall race and save before the injection is in place.
+            // The failed drain consumed the window, so the re-queued edit has no remaining
+            // trigger to be persisted - without the capped-backoff retry it would sit in memory
+            // until the next edit or reload
+            hotkeyConfigProvider.ThrowOnNextSave = true;
+
             // edit 1 on A: captured; its throttle window opens
             uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
             {
@@ -436,29 +449,29 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
                 return Disposable.Empty;
             });
 
-            // the window's drain fails: the failed drain consumed the window, so the re-queued
-            // edit has no remaining trigger to be persisted - without the capped-backoff retry
-            // it would sit in memory until the next edit or reload
-            hotkeyConfigProvider.ThrowOnNextSave = true;
-
             // no further edit, no switch: the retry must persist the edit on its own
             WaitUntil(() =>
                 hotkeyConfigProvider.ActualConfig.DeviceHotkeys.TryGetValue(deviceA.LineId, out var entry) &&
-                entry.Hotkey.Key == "N");
+                entry.Hotkey.Key == "N", RetryTimeout);
+
+            // the injected failure was consumed and the retry's drain was the only successful
+            // save: a missed injection would leave the flag armed or show a second save
+            hotkeyConfigProvider.ThrowOnNextSave.ShouldBeFalse();
+            hotkeyConfigProvider.SaveCount.ShouldBe(1);
 
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys
                 .TryGetValue(deviceA.LineId, out var saved)
                 .ShouldBeTrue("the re-queued edit should have been retried and saved without any further edit");
             saved.Hotkey.Key.ShouldBe("N");
-
-            // the retry's drain was the only save (the failed drain never reached the provider)
-            hotkeyConfigProvider.SaveCount.ShouldBe(1);
         }
 
         [Test]
         public void ShouldRetryRequeuedModeEditsAfterAFailedDrainWithoutAnyFurtherEvent()
         {
             vm.DeviceId = deviceA;
+
+            // armed before the edit is scheduled so the drain cannot race past the injection
+            hotkeyConfigProvider.ThrowOnNextSave = true;
 
             // edit 1 on A (the default mode is ToggleMute): captured; its throttle window opens
             uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
@@ -468,11 +481,14 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
             });
 
             // the window's drain fails: the re-queued edit has no remaining trigger without a retry
-            hotkeyConfigProvider.ThrowOnNextSave = true;
-
             WaitUntil(() =>
                 hotkeyConfigProvider.ActualConfig.DeviceHotkeys.TryGetValue(deviceA.LineId, out var entry) &&
-                entry.MuteMode == MuteMode.PushToTalk);
+                entry.MuteMode == MuteMode.PushToTalk, RetryTimeout);
+
+            // the injected failure was consumed and the retry's drain was the only successful
+            // save: a missed injection would leave the flag armed or show a second save
+            hotkeyConfigProvider.ThrowOnNextSave.ShouldBeFalse();
+            hotkeyConfigProvider.SaveCount.ShouldBe(1);
 
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys
                 .TryGetValue(deviceA.LineId, out var saved)
@@ -495,21 +511,23 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
             hotkeyConfigProvider.Replace(initial);
             vm.DeviceId = deviceA;
 
-            // edit 1 on A: captured; its throttle window opens
+            // edit 1 on A, the failure injection and the switch to B happen inside one UI work
+            // item: the reload items the switch queues run right after it - before the 250 ms
+            // throttle window opened by the edit can expire - so the switch's reload flush
+            // deterministically drains edit 1 into the injected failure (re-queueing it), with
+            // no further edit or switch afterwards
+            using var barrier = new ManualResetEventSlim(false);
             uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
             {
                 vm.Hotkey.Key = new HotkeyGesture(Key.N);
+                hotkeyConfigProvider.ThrowOnNextSave = true;
+                vm.DeviceId = deviceB;
+                barrier.Set();
                 return Disposable.Empty;
             });
 
-            // the switch's reload flush drains edit 1 and its save throws (re-queueing it);
-            // no further edit or switch follows
-            hotkeyConfigProvider.ThrowOnNextSave = true;
-            uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
-            {
-                vm.DeviceId = deviceB;
-                return Disposable.Empty;
-            });
+            barrier.Wait(TimeSpan.FromSeconds(5))
+                .ShouldBeTrue("the UI scheduler did not run the edit + injection + switch work item in time");
 
             // the window opened by edit 1's capture is still open when the flush fails, so its
             // expiry drain re-saves the re-queued edit without any further event (the capped
@@ -517,6 +535,9 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
             WaitUntil(() =>
                 hotkeyConfigProvider.ActualConfig.DeviceHotkeys.TryGetValue(deviceA.LineId, out var entry) &&
                 entry.Hotkey.Key == "N");
+
+            hotkeyConfigProvider.ThrowOnNextSave.ShouldBeFalse();
+            hotkeyConfigProvider.SaveCount.ShouldBe(1);
 
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys
                 .TryGetValue(deviceA.LineId, out var saved)
