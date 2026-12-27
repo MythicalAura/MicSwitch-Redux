@@ -169,5 +169,43 @@ namespace MicSwitch.Tests.Services
                 .FindRenderEndpointMatch(new[] {null, "Speakers (Realtek Audio)"}, "Speakers (Realtek Audio)")
                 .ShouldBe(1);
         }
+
+        [Test]
+        public void ShouldRejectAmbiguousEndpointMatchesInsteadOfGuessingByOrder()
+        {
+            // duplicate friendly names: two endpoints answer to the same name; picking either
+            // by COM enumeration order would be a coin toss, so the match is rejected (-1) and
+            // the guard falls back to the default endpoint - the same fallback as no match
+            NotificationSoundPlayer
+                .FindRenderEndpointMatch(
+                    new[] {"Speakers (Realtek Audio)", "Speakers (Realtek Audio)"},
+                    "Speakers (Realtek Audio)")
+                .ShouldBe(-1);
+
+            // case-insensitive duplicates are duplicates too
+            NotificationSoundPlayer
+                .FindRenderEndpointMatch(new[] {"Speakers", "SPEAKERS"}, "Speakers")
+                .ShouldBe(-1);
+
+            // a stored name that is a prefix of several endpoints: ambiguous at the prefix stage
+            NotificationSoundPlayer
+                .FindRenderEndpointMatch(new[] {"Speakers (Realtek Audio)", "Speakers (VDMS)"}, "Speakers")
+                .ShouldBe(-1);
+        }
+
+        [Test]
+        public void ShouldStillMatchUniqueEndpointsWhenOtherNamesAreAmbiguous()
+        {
+            // the ambiguity rule only rejects the genuinely ambiguous case: a unique exact hit
+            // wins even though the other names prefix-match the selection too
+            NotificationSoundPlayer
+                .FindRenderEndpointMatch(new[] {"Speakers (VDMS)", "Speakers", "Speakers (Realtek Audio)"}, "Speakers")
+                .ShouldBe(1);
+
+            // a unique prefix candidate still wins among unrelated names
+            NotificationSoundPlayer
+                .FindRenderEndpointMatch(new[] {"Headphones (USB)", "Speakers (Realtek Audio)"}, "Speakers (Real")
+                .ShouldBe(1);
+        }
     }
 }

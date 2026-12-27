@@ -203,6 +203,11 @@ namespace MicSwitch.Services
         ///     volume guard would then protect the wrong endpoint. Extracted so the rule is
         ///     testable without live COM endpoints; nameless entries (endpoints that throw on
         ///     property access) are skipped, never matched.
+        ///     A name that matches more than one endpoint (duplicate friendly names, or a stored
+        ///     name that is a prefix of several) is ambiguous: no endpoint can be identified
+        ///     reliably, so the match is rejected (-1) instead of guessed by COM enumeration
+        ///     order - the guard then protects the default endpoint, the same deterministic
+        ///     fallback as the no-match case.
         /// </summary>
         internal static int FindRenderEndpointMatch(IReadOnlyList<string> friendlyNames, string deviceName)
         {
@@ -211,23 +216,43 @@ namespace MicSwitch.Services
                 return -1;
             }
 
+            // Exact stage: a unique hit wins outright
+            var exactMatch = -1;
+            var exactCount = 0;
             for (var i = 0; i < friendlyNames.Count; i++)
             {
                 if (string.Equals(friendlyNames[i], deviceName, StringComparison.OrdinalIgnoreCase))
                 {
-                    return i;
+                    exactCount++;
+                    exactMatch = i;
                 }
             }
 
+            if (exactCount == 1)
+            {
+                return exactMatch;
+            }
+
+            if (exactCount > 1)
+            {
+                // Duplicate names: the endpoint is unidentifiable, do not pick one by order
+                return -1;
+            }
+
+            // Prefix stage: same ambiguity rule - the bidirectional prefix rule can match
+            // several endpoints (a stored name that is a prefix of more than one)
+            var prefixMatch = -1;
+            var prefixCount = 0;
             for (var i = 0; i < friendlyNames.Count; i++)
             {
                 if (NotificationOutputDevices.DeviceNamesMatch(friendlyNames[i], deviceName))
                 {
-                    return i;
+                    prefixCount++;
+                    prefixMatch = i;
                 }
             }
 
-            return -1;
+            return prefixCount == 1 ? prefixMatch : -1;
         }
 
         /// <summary>

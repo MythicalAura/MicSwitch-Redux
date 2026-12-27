@@ -5,6 +5,26 @@ All notable changes to **MicSwitch-Revamped** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.10] - 2026-12-27
+
+### Fixed
+- **Guards could wedge after a failed save**: every config-driven reload flushes the captured
+  edits before reading the config; when that flush's save threw (the error was logged and
+  swallowed), the device-switch guard stayed set and every later edit was silently dropped
+  until the next successful reload. The flush now runs inside the guard's `finally`, so
+  captures keep working after a failed save.
+- **"Reset all hotkeys" discarded pending global mode edits**: the reset only wipes the
+  per-device entries, yet it also cleared pending *global* mute-mode / initial-state edits -
+  which are stored in the config root, untouched by the reset. A global edit made inside the
+  debounce window now survives alongside the reset; per-device overrides are still discarded
+  (they live inside the entries the reset wipes, and a surviving snapshot would resurrect
+  them).
+- **Ambiguous output device names**: when two output endpoints share a friendly name
+  (duplicates, case differences, or a stored name that is a prefix of several), the
+  notification volume guard's endpoint lookup protected the first match in enumeration order.
+  Ambiguous matches are now rejected and the guard falls back to the default endpoint (the
+  same deterministic fallback as no match); unique matches keep winning as before.
+
 ## [0.1.9] - 2026-12-27
 
 ### Fixed

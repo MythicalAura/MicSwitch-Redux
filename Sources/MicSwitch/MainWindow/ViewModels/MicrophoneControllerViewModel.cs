@@ -263,21 +263,28 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
 
     private void ReloadDeviceHotkeyEditors()
     {
-        // Flush the captured edits before reading the config: a reload triggered mid-debounce
-        // (a device switch, another pipeline's save) would otherwise re-populate the editors
-        // with the stored values, and the next capture would overwrite the pending snapshot
-        // with them - the edit made before the switch would be lost
-        SavePendingHotkeyBindings();
-
-        var entry = CurrentDeviceBindings();
-        foreach (var slot in hotkeySlots)
+        try
         {
-            slot.Editor.Load(slot.Get(entry ?? new DeviceHotkeyBindings()));
-        }
+            // Flush the captured edits before reading the config: a reload triggered mid-debounce
+            // (a device switch, another pipeline's save) would otherwise re-populate the editors
+            // with the stored values, and the next capture would overwrite the pending snapshot
+            // with them - the edit made before the switch would be lost
+            SavePendingHotkeyBindings();
 
-        // The editors now show the current device's bindings: captures made from here on are
-        // current-device edits again
-        isHotkeyEditorReloadPending = false;
+            var entry = CurrentDeviceBindings();
+            foreach (var slot in hotkeySlots)
+            {
+                slot.Editor.Load(slot.Get(entry ?? new DeviceHotkeyBindings()));
+            }
+        }
+        finally
+        {
+            // The editors now show the current device's bindings: captures made from here on are
+            // current-device edits again. The flag is cleared even when the flush or the load
+            // threw - SubscribeSafe only logs and swallows, so a stuck flag would silently drop
+            // every later edit until the next successful reload
+            isHotkeyEditorReloadPending = false;
+        }
     }
 
     private DeviceHotkeyBindings CurrentDeviceBindings()
@@ -362,11 +369,22 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
 
     private void ResetAllHotkeys()
     {
-        // Cancel the in-flight per-device edits first: a snapshot captured within the debounce
-        // window would otherwise resurrect the entries this reset just wiped when the drain fires.
-        // Reset is the latest user intent, whatever the pending edit targeted (per-device or global)
+        // Cancel the in-flight per-device hotkey edits first: a snapshot captured within the
+        // debounce window would otherwise resurrect the entries this reset just wiped when the
+        // drain fires. Reset is the latest user intent
         pendingHotkeyBindings.Clear();
-        pendingModeSettings.Clear();
+
+        // The mode buffer needs more care: a per-device mode edit lives inside the DeviceHotkeys
+        // entry this reset wipes, so it must be discarded like the hotkey edits (a surviving
+        // snapshot would resurrect the wiped entry) - but a GLOBAL mode edit is stored in the
+        // config root, which the reset does not touch, so discarding it would throw away an edit
+        // the reset does not invalidate. Spared instead: the ReloadDeviceModeSettings flush
+        // below saves it alongside the reset
+        var pendingModeEdits = pendingModeSettings.Drain();
+        foreach (var (lineId, edit) in pendingModeEdits.Where(x => DeviceModePolicy.IsGlobalTarget(x.Key)))
+        {
+            pendingModeSettings.Capture(lineId, edit);
+        }
 
         var config = hotkeyConfigProvider.ActualConfig.CloneJson();
         var hadEntries = config.DeviceHotkeys?.Count > 0;
@@ -389,15 +407,18 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
     /// </summary>
     private void ReloadDeviceModeSettings()
     {
-        // Flush the captured edits before reading the config (same reasoning as the hotkey
-        // reload: a mid-debounce reload must not re-populate the editors with stored values)
-        SavePendingModeSettings();
-
-        // The assignments below are config echoes, not user edits: the flag lets the save pipeline
-        // filter their emissions instead of scheduling a redundant save
-        isReloadingFromConfig = true;
         try
         {
+            // Flush the captured edits before reading the config (same reasoning as the hotkey
+            // reload: a mid-debounce reload must not re-populate the editors with stored values).
+            // Inside the try so a throwing flush save cannot wedge isModeReloadPending -
+            // SubscribeSafe only logs and swallows, and the stuck flag would silently drop
+            // every later edit
+            SavePendingModeSettings();
+
+            // The assignments below are config echoes, not user edits: the flag lets the save pipeline
+            // filter their emissions instead of scheduling a redundant save
+            isReloadingFromConfig = true;
             var config = hotkeyConfigProvider.ActualConfig;
             var muteMode = DeviceModePolicy.GetMuteMode(config, DeviceId.LineId);
             var initialState = DeviceModePolicy.GetInitialMicrophoneState(config, DeviceId.LineId);

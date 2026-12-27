@@ -389,15 +389,17 @@ namespace MicSwitch.MainWindow.ViewModels
         /// </summary>
         private void ReloadNotificationUi()
         {
-            // Flush the captured edits before reading the config (same reasoning as the
-            // microphone controller reloads: a mid-debounce reload must not re-populate the
-            // selectors with stored values and have the next capture overwrite the pending
-            // snapshot with them)
-            SavePendingNotificationSettings();
-
-            isReloadingNotifications = true;
             try
             {
+                // Flush the captured edits before reading the config (same reasoning as the
+                // microphone controller reloads: a mid-debounce reload must not re-populate the
+                // selectors with stored values and have the next capture overwrite the pending
+                // snapshot with them). Inside the try so a throwing flush save cannot wedge
+                // isNotificationReloadPending - SubscribeSafe only logs and swallows, and the
+                // stuck flag would silently drop every later edit
+                SavePendingNotificationSettings();
+
+                isReloadingNotifications = true;
                 var deviceId = MicrophoneController.DeviceId;
                 var config = configProvider.ActualConfig;
                 var settings = DeviceNotificationPolicy.GetEffective(config, deviceId.LineId);
