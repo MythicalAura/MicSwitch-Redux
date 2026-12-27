@@ -129,5 +129,45 @@ namespace MicSwitch.Tests.Services
             // a real device keeps its number
             NotificationSoundPlayer.ResolveDeviceNumber(new WaveOutDevice {DeviceNumber = 3}).ShouldBe(3);
         }
+
+        [Test]
+        public void ShouldMatchTruncatedWaveOutNameAgainstFullFriendlyName()
+        {
+            // waveOut product names are truncated while Core Audio friendly names are full: the
+            // bidirectional prefix rule has to bridge them, or exact matching misses the selected
+            // endpoint, playback falls back to the default and the volume guard protects the
+            // wrong endpoint
+            var full = "DELL S2721HGF (NVIDIA High Definition Audio)";
+            var truncated = "DELL S2721HGF (NVIDIA High Defi";
+
+            NotificationSoundPlayer.FindRenderEndpointMatch(new[] {full}, truncated).ShouldBe(0);
+            // and in the other direction: a truncated stored name against a full selection
+            NotificationSoundPlayer.FindRenderEndpointMatch(new[] {truncated}, full).ShouldBe(0);
+        }
+
+        [Test]
+        public void ShouldPreferExactMatchOverPrefixMatch()
+        {
+            var names = new[] {"Speakers", "Speakers (Realtek Audio)"};
+
+            // "Speakers" prefix-matches the selection too, but the exact hit must win
+            NotificationSoundPlayer.FindRenderEndpointMatch(names, "Speakers (Realtek Audio)").ShouldBe(1);
+            // an exact match on an earlier name still wins over any prefix candidate
+            NotificationSoundPlayer.FindRenderEndpointMatch(names, "Speakers").ShouldBe(0);
+        }
+
+        [Test]
+        public void ShouldNotMatchUnrelatedOrMissingNames()
+        {
+            NotificationSoundPlayer
+                .FindRenderEndpointMatch(new[] {"Speakers (Realtek Audio)"}, "Headphones (USB)").ShouldBe(-1);
+            NotificationSoundPlayer.FindRenderEndpointMatch(new[] {"Speakers (Realtek Audio)"}, null).ShouldBe(-1);
+            NotificationSoundPlayer.FindRenderEndpointMatch(new[] {"Speakers (Realtek Audio)"}, "  ").ShouldBe(-1);
+            NotificationSoundPlayer.FindRenderEndpointMatch(Array.Empty<string>(), "Speakers").ShouldBe(-1);
+            // null entries (endpoints that throw on name access) are skipped, not matched
+            NotificationSoundPlayer
+                .FindRenderEndpointMatch(new[] {null, "Speakers (Realtek Audio)"}, "Speakers (Realtek Audio)")
+                .ShouldBe(1);
+        }
     }
 }

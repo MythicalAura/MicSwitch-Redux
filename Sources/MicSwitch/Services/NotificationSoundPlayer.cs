@@ -145,24 +145,23 @@ namespace MicSwitch.Services
 
             var endpoints = deviceEnumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
             var devices = new List<MMDevice>();
+            var names = new List<string>();
             foreach (var endpoint in endpoints)
             {
                 devices.Add(endpoint);
-            }
-
-            var matchIndex = devices.FindIndex(x =>
-            {
                 try
                 {
-                    return string.Equals(x.FriendlyName, deviceName, StringComparison.OrdinalIgnoreCase);
+                    names.Add(endpoint.FriendlyName);
                 }
                 catch (Exception e)
                 {
                     // Some endpoints throw on property access; they cannot be the match anyway
                     Log.Debug("Failed to read the friendly name of an output endpoint", e);
-                    return false;
+                    names.Add(null);
                 }
-            });
+            }
+
+            var matchIndex = FindRenderEndpointMatch(names, deviceName);
 
             // Only the matched endpoint survives: the caller owns it for the duration of the playback
             for (var i = 0; i < devices.Count; i++)
@@ -193,6 +192,42 @@ namespace MicSwitch.Services
         internal static int ResolveDeviceNumber(WaveOutDevice outputDevice)
         {
             return outputDevice?.DeviceNumber ?? NotificationOutputDevices.CoreAudioOnlyDeviceNumber;
+        }
+
+        /// <summary>
+        ///     Index of the render endpoint whose friendly name matches the selected device name:
+        ///     an exact (case-insensitive) match first, then the bidirectional prefix rule the
+        ///     output-device list uses via <see cref="NotificationOutputDevices.DeviceNamesMatch"/>.
+        ///     Exact matching alone would miss the selected endpoint whenever the stored waveOut
+        ///     name is truncated, and the playback would fall back to the default endpoint - the
+        ///     volume guard would then protect the wrong endpoint. Extracted so the rule is
+        ///     testable without live COM endpoints; nameless entries (endpoints that throw on
+        ///     property access) are skipped, never matched.
+        /// </summary>
+        internal static int FindRenderEndpointMatch(IReadOnlyList<string> friendlyNames, string deviceName)
+        {
+            if (string.IsNullOrWhiteSpace(deviceName))
+            {
+                return -1;
+            }
+
+            for (var i = 0; i < friendlyNames.Count; i++)
+            {
+                if (string.Equals(friendlyNames[i], deviceName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+
+            for (var i = 0; i < friendlyNames.Count; i++)
+            {
+                if (NotificationOutputDevices.DeviceNamesMatch(friendlyNames[i], deviceName))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
         }
 
         /// <summary>

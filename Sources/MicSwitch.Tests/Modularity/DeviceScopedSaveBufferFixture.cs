@@ -70,5 +70,34 @@ namespace MicSwitch.Tests.Modularity
             drained["device-a"].ShouldBe("second edit on a");
             drained["device-b"].ShouldBe("edit on b");
         }
+
+        [Test]
+        public void ShouldDiscardPendingEditsOnClear()
+        {
+            // A deliberate reset (Reset-all-hotkeys) cancels the in-flight edits: they must not
+            // survive to be saved and resurrect what the reset just wiped
+            var buffer = new DeviceScopedSaveBuffer<string>();
+            buffer.Capture("device-a", "edit");
+            buffer.Capture("device-b", "other");
+
+            buffer.Clear();
+
+            buffer.HasPending.ShouldBeFalse();
+            buffer.Drain().ShouldBeEmpty();
+            // a clear discards rather than hands over: every later drain stays empty too
+            buffer.Drain().ShouldBeEmpty();
+        }
+
+        [Test]
+        public void ShouldAcceptCapturesAfterClear()
+        {
+            var buffer = new DeviceScopedSaveBuffer<string>();
+            buffer.Capture("device-a", "discarded");
+            buffer.Clear();
+
+            buffer.Capture("device-a", "fresh");
+
+            buffer.Drain()["device-a"].ShouldBe("fresh");
+        }
     }
 }

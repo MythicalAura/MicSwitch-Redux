@@ -29,6 +29,15 @@ namespace MicSwitch.Modularity
         /// <summary>True when at least one device has an edit awaiting the next save.</summary>
         public bool HasPending => pending.Count > 0;
 
+        /// <summary>
+        ///     Discards every captured edit without handing them over: a deliberate reset is the
+        ///     latest user intent, so the in-flight edits must not survive to be saved
+        /// </summary>
+        public void Clear()
+        {
+            pending.Clear();
+        }
+
         /// <summary>Removes and returns every captured edit; an empty buffer drains to an empty dictionary.</summary>
         public Dictionary<string, TSnapshot> Drain()
         {

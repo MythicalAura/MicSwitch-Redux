@@ -21,9 +21,9 @@ namespace MicSwitch.Modularity
 
         /// <summary>
         ///     True when a Core Audio render name has no counterpart in the legacy waveOut device list:
-        ///     names are prefix-matched in either direction, because waveOut product names are truncated
-        ///     ("DELL S2721HGF (NVIDIA High Defi") while Core Audio friendly names are full
-        ///     ("DELL S2721HGF (NVIDIA High Definition Audio)").
+        ///     names are prefix-matched in either direction via <see cref="DeviceNamesMatch"/>, because
+        ///     waveOut product names are truncated ("DELL S2721HGF (NVIDIA High Defi") while Core Audio
+        ///     friendly names are full ("DELL S2721HGF (NVIDIA High Definition Audio)").
         /// </summary>
         public static bool IsCoreAudioOnly(string coreAudioDeviceName, IEnumerable<string> waveOutProductNames)
         {
@@ -34,11 +34,26 @@ namespace MicSwitch.Modularity
 
             // An empty (or missing) waveOut list means nothing has a counterpart: every Core Audio
             // endpoint is listed as Core Audio-only
-            return !(waveOutProductNames?.Any(product =>
-                       !string.IsNullOrWhiteSpace(product) &&
-                       (coreAudioDeviceName.StartsWith(product, StringComparison.OrdinalIgnoreCase) ||
-                        product.StartsWith(coreAudioDeviceName, StringComparison.OrdinalIgnoreCase)))
+            return !(waveOutProductNames?.Any(product => DeviceNamesMatch(coreAudioDeviceName, product))
                      ?? false);
+        }
+
+        /// <summary>
+        ///     True when two device names identify the same device despite the waveOut/Core Audio
+        ///     naming mismatch: the names are prefix-matched in either direction, because waveOut
+        ///     product names are truncated ("DELL S2721HGF (NVIDIA High Defi") while Core Audio
+        ///     friendly names are full ("DELL S2721HGF (NVIDIA High Definition Audio)"). Nameless
+        ///     inputs never match.
+        /// </summary>
+        public static bool DeviceNamesMatch(string a, string b)
+        {
+            if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
+            {
+                return false;
+            }
+
+            return a.StartsWith(b, StringComparison.OrdinalIgnoreCase) ||
+                   b.StartsWith(a, StringComparison.OrdinalIgnoreCase);
         }
     }
 }

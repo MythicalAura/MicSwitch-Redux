@@ -23,6 +23,12 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
     // them out instead of scheduling a redundant (or, mid-switch, misdirected) save
     private bool isReloadingFromConfig;
 
+    // Set while a device switch's queued reloads are still pending: until each pipeline's reload
+    // has re-populated its editors for the new device, their values are the previous device's, and
+    // a capture made in that window would write them under the new device's key
+    private bool isHotkeyEditorReloadPending;
+    private bool isModeReloadPending;
+
     public MicrophoneControllerViewModel(
         IMMCaptureDeviceProvider deviceProvider,
         IFactory<IMMDeviceControllerEx, IMMDeviceProvider> deviceControllerFactory,
@@ -58,6 +64,20 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
             .SubscribeSafe(_ => RefreshSelectableDevices(), Log.HandleUiException)
             .AddTo(Anchors);
 
+        // Device-switch transition guard: the flag rides the DeviceId notification synchronously
+        // (no ObserveOn), so it is set before the queued reloads get a chance to run. Captures
+        // made in that window are skipped: the editors still show the previous device's values,
+        // and capturing them under the new device's key would write one device's settings onto
+        // another. Every DeviceId setter runs on the UI side (the config listenable below is
+        // already on the UI scheduler, the combo binding is UI-thread)
+        this.ObservableForProperty(x => x.DeviceId, skipInitial: true)
+            .SubscribeSafe(_ =>
+            {
+                isHotkeyEditorReloadPending = true;
+                isModeReloadPending = true;
+            }, Log.HandleUiException)
+            .AddTo(Anchors);
+
         Observable.Merge(
                 this.WhenAnyValue(x => x.DeviceId).ToUnit(),
                 hotkeyConfigProvider.ListenTo(x => x.DeviceHotkeys).ToUnit())
@@ -72,8 +92,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         Observable.Merge(hotkeySlots.Select(slot => slot.Editor.ObservableForProperty(x => x.Properties, skipInitial: true)
                 // A reload (Load) re-emits the stored values: those echoes are not user edits and
                 // must not reach the save stream - acting on one is what recreated inert all-"None"
-                // entries right after "Reset all hotkeys"
-                .Where(_ => !slot.Editor.IsLoading)
+                // entries right after "Reset all hotkeys". The switch-in-flight flag skips the gap
+                // between the selection changing and the queued reload running, where the editors
+                // still show the previous device's values
+                .Where(_ => !slot.Editor.IsLoading && !isHotkeyEditorReloadPending)
                 // The edit is captured against the device selected at that moment, so a switch
                 // inside the debounce window can no longer make the save read the new device's
                 // state and drop the edit made on the old one
@@ -133,7 +155,7 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         Observable.Merge(
                 this.ObservableForProperty(x => x.MuteMode, skipInitial: true).ToUnit(),
                 this.ObservableForProperty(x => x.InitialMicrophoneState, skipInitial: true).ToUnit())
-            .Where(_ => !isReloadingFromConfig)
+            .Where(_ => !isReloadingFromConfig && !isModeReloadPending)
             .Do(_ => CaptureModeSettingsEdit())
             .Throttle(ConfigPersistence.ThrottlingTimeout)
             .ObserveOn(uiScheduler)
@@ -241,11 +263,21 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
 
     private void ReloadDeviceHotkeyEditors()
     {
+        // Flush the captured edits before reading the config: a reload triggered mid-debounce
+        // (a device switch, another pipeline's save) would otherwise re-populate the editors
+        // with the stored values, and the next capture would overwrite the pending snapshot
+        // with them - the edit made before the switch would be lost
+        SavePendingHotkeyBindings();
+
         var entry = CurrentDeviceBindings();
         foreach (var slot in hotkeySlots)
         {
             slot.Editor.Load(slot.Get(entry ?? new DeviceHotkeyBindings()));
         }
+
+        // The editors now show the current device's bindings: captures made from here on are
+        // current-device edits again
+        isHotkeyEditorReloadPending = false;
     }
 
     private DeviceHotkeyBindings CurrentDeviceBindings()
@@ -330,10 +362,24 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
 
     private void ResetAllHotkeys()
     {
+        // Cancel the in-flight per-device edits first: a snapshot captured within the debounce
+        // window would otherwise resurrect the entries this reset just wiped when the drain fires.
+        // Reset is the latest user intent, whatever the pending edit targeted (per-device or global)
+        pendingHotkeyBindings.Clear();
+        pendingModeSettings.Clear();
+
         var config = hotkeyConfigProvider.ActualConfig.CloneJson();
+        var hadEntries = config.DeviceHotkeys?.Count > 0;
         config.DeviceHotkeys = new Dictionary<string, DeviceHotkeyBindings>();
-        hotkeyConfigProvider.Save(config);
+        if (hadEntries)
+        {
+            // SaveIfChanged rather than a raw Save: an already-empty reset must not emit a
+            // redundant config event (and null -> {} would count as a change)
+            ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, config, Log, "Reset all hotkeys");
+        }
+
         ReloadDeviceHotkeyEditors();
+        ReloadDeviceModeSettings();
         Log.Info("All per-device hotkey bindings were reset");
     }
 
@@ -343,6 +389,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
     /// </summary>
     private void ReloadDeviceModeSettings()
     {
+        // Flush the captured edits before reading the config (same reasoning as the hotkey
+        // reload: a mid-debounce reload must not re-populate the editors with stored values)
+        SavePendingModeSettings();
+
         // The assignments below are config echoes, not user edits: the flag lets the save pipeline
         // filter their emissions instead of scheduling a redundant save
         isReloadingFromConfig = true;
@@ -358,6 +408,7 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         finally
         {
             isReloadingFromConfig = false;
+            isModeReloadPending = false;
         }
     }
 

@@ -5,6 +5,28 @@ All notable changes to **MicSwitch-Revamped** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.9] - 2026-12-27
+
+### Fixed
+- **"Reset all hotkeys" vs pending edits**: an edit captured within the debounce window (250 ms)
+  no longer resurrects the entry the reset just wiped - the reset now cancels the pending
+  per-device edits, and it only writes the config when there was something to wipe (an
+  already-empty reset no longer emits a redundant config event).
+- **Edits lost on a fast device switch**: switching away and back to a device inside the debounce
+  window re-showed the stored settings, and the next edit overwrote the pending snapshot with
+  them - the first edit was lost. Reloads now flush the pending edits before reading the config,
+  so both edits survive.
+- **Notification volume guard on truncated device names**: the playback endpoint lookup matched
+  names exactly, but waveOut product names are truncated ("DELL S2721HGF (NVIDIA High Defi") -
+  on a mismatch playback fell back to the default device and the guard protected the wrong
+  endpoint, leaving the selected one's volume reset unguarded. The lookup now uses the same
+  bidirectional prefix rule as the output-device list (exact matches win first).
+
+### Changed
+- **Device-switch hardening**: per-device captures made between the selection changing and the
+  queued reload running (where the UI still shows the previous device's values) are skipped, so
+  one device's settings can no longer be written under another device's key.
+
 ## [0.1.8] - 2026-12-27
 
 ### Fixed

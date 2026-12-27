@@ -42,6 +42,11 @@ namespace MicSwitch.MainWindow.ViewModels
         // misdirected) save
         private bool isReloadingNotifications;
 
+        // Set while a device switch's queued reload is still pending: until ReloadNotificationUi
+        // has re-populated the selectors for the new device, their values are the previous
+        // device's, and a capture made in that window would write them under the new device's key
+        private bool isNotificationReloadPending;
+
         private static readonly Binder<MainWindowViewModel> Binder = new();
 
         static MainWindowViewModel()
@@ -123,6 +128,15 @@ namespace MicSwitch.MainWindow.ViewModels
                 })
                 .AddTo(Anchors);
             
+            // Device-switch transition guard: the flag rides the DeviceId notification
+            // synchronously (no ObserveOn), so it is set before the queued reload gets a chance
+            // to run; captures made in that window are skipped (the selectors still show the
+            // previous device's values, and capturing them under the new device's key would
+            // write one device's settings onto another)
+            MicrophoneController.ObservableForProperty(x => x.DeviceId, skipInitial: true)
+                .SubscribeSafe(_ => isNotificationReloadPending = true, Log.HandleUiException)
+                .AddTo(Anchors);
+
             // The notification UI always shows the selected device's settings (sounds, volume and
             // output device): reload on device switch and on config changes (the listenables replay,
             // so the initial state arrives too)
@@ -146,7 +160,7 @@ namespace MicSwitch.MainWindow.ViewModels
                     AudioSelectorWhenUnmuted.ObservableForProperty(x => x.SelectedValue, skipInitial: true).ToUnit(),
                     WaveOutDeviceSelector.ObservableForProperty(x => x.SelectedItem, skipInitial: true).ToUnit(),
                     this.ObservableForProperty(x => x.AudioNotificationVolume, skipInitial: true).ToUnit())
-                .Where(_ => !isReloadingNotifications)
+                .Where(_ => !isReloadingNotifications && !isNotificationReloadPending)
                 .Do(_ => CaptureNotificationSettingsEdit())
                 .Throttle(ConfigPersistence.ThrottlingTimeout)
                 // On the UI scheduler like every other config pipeline: the save cascades
@@ -375,6 +389,12 @@ namespace MicSwitch.MainWindow.ViewModels
         /// </summary>
         private void ReloadNotificationUi()
         {
+            // Flush the captured edits before reading the config (same reasoning as the
+            // microphone controller reloads: a mid-debounce reload must not re-populate the
+            // selectors with stored values and have the next capture overwrite the pending
+            // snapshot with them)
+            SavePendingNotificationSettings();
+
             isReloadingNotifications = true;
             try
             {
@@ -391,6 +411,9 @@ namespace MicSwitch.MainWindow.ViewModels
             finally
             {
                 isReloadingNotifications = false;
+                // The selectors now show the current device's settings: captures made from here
+                // on are current-device edits again
+                isNotificationReloadPending = false;
             }
         }
 

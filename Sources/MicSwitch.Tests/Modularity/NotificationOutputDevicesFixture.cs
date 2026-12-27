@@ -69,5 +69,30 @@ namespace MicSwitch.Tests.Modularity
             Assert.That(NotificationOutputDevices.IsCoreAudioOnly("Anything", null), Is.True);
             Assert.That(NotificationOutputDevices.IsCoreAudioOnly("Anything", new[] {null, ""}), Is.True);
         }
+
+        [Test]
+        public void DeviceNamesMatchShouldBridgeTheTruncationInBothDirections()
+        {
+            // The shared rule the output-device list and the playback endpoint resolution use:
+            // a truncated waveOut product name matches the full Core Audio friendly name, and
+            // vice versa, case-insensitively
+            Assert.That(NotificationOutputDevices.DeviceNamesMatch(
+                "DELL S2721HGF (NVIDIA High Definition Audio)", "DELL S2721HGF (NVIDIA High Defi"), Is.True);
+            Assert.That(NotificationOutputDevices.DeviceNamesMatch(
+                "DELL S2721HGF (NVIDIA High Defi", "DELL S2721HGF (NVIDIA High Definition Audio)"), Is.True);
+            Assert.That(NotificationOutputDevices.DeviceNamesMatch(
+                "speakers (realtek audio)", "SPEAKERS (REALTEK"), Is.True);
+        }
+
+        [Test]
+        public void DeviceNamesMatchShouldRejectUnrelatedAndNamelessInputs()
+        {
+            Assert.That(NotificationOutputDevices.DeviceNamesMatch(
+                "Speakers (Realtek Audio)", "Headphones (USB)"), Is.False);
+            // a name never matches itself-as-empty: nameless inputs never match anything
+            Assert.That(NotificationOutputDevices.DeviceNamesMatch(null, "Speakers"), Is.False);
+            Assert.That(NotificationOutputDevices.DeviceNamesMatch("Speakers", null), Is.False);
+            Assert.That(NotificationOutputDevices.DeviceNamesMatch("", "  "), Is.False);
+        }
     }
 }
