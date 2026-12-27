@@ -348,6 +348,17 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys.ShouldContainKey(deviceB.LineId);
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys[deviceB.LineId].HotkeyForToggle.Key
                 .ShouldBe("OemPlus");
+
+            // edit 1 must not be lost by the failed flush: it was re-queued and the same drain
+            // that saved edit 2 persisted it under A
+            hotkeyConfigProvider.ActualConfig.DeviceHotkeys.ShouldContainKey(deviceA.LineId);
+            hotkeyConfigProvider.ActualConfig.DeviceHotkeys[deviceA.LineId].Hotkey.Key.ShouldBe("N");
+
+            // no cross-device contamination: B's untouched slots stay unbound ("None"). Without
+            // the failure-tolerant flush the reload skipped loading B's (empty) state after the
+            // throwing save, so the editors still showed A's Hotkey = N and edit 2's capture
+            // snapshotted it into B's entry
+            hotkeyConfigProvider.ActualConfig.DeviceHotkeys[deviceB.LineId].Hotkey.Key.ShouldBe("None");
         }
 
         [Test]
@@ -390,6 +401,15 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys.ShouldContainKey(deviceB.LineId);
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys[deviceB.LineId].MuteMode
                 .ShouldBe(MuteMode.PushToMute);
+
+            // edit 1 must not be lost by the failed flush: it was re-queued and the same drain
+            // that saved edit 2 persisted it as A's per-device override
+            hotkeyConfigProvider.ActualConfig.DeviceHotkeys.ShouldContainKey(deviceA.LineId);
+            hotkeyConfigProvider.ActualConfig.DeviceHotkeys[deviceA.LineId].MuteMode
+                .ShouldBe(MuteMode.PushToTalk);
+
+            // the global default stays untouched: a per-device edit must not leak into it
+            hotkeyConfigProvider.ActualConfig.MuteMode.ShouldBe(MuteMode.ToggleMute);
         }
 
         [Test]

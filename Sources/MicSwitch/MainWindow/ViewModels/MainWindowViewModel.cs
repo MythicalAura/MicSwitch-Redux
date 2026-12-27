@@ -480,7 +480,23 @@ namespace MicSwitch.MainWindow.ViewModels
                 }
             }
 
-            ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Notification settings");
+            try
+            {
+                ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Notification settings");
+            }
+            catch (Exception e)
+            {
+                // Same failure-tolerant flush as the microphone controller pipelines: re-queue
+                // the drained edits (immutable snapshots) so the next save retries them, and
+                // let the reload continue to load the current device's settings instead of
+                // propagating - a stale UI plus a cleared guard would misdirect the next capture
+                foreach (var (lineId, edit) in pending)
+                {
+                    pendingNotificationSettings.Capture(lineId, edit);
+                }
+
+                Log.Warn($"Failed to save notification settings, re-queued {pending.Count} edit(s) for the next save", e);
+            }
         }
 
         public WindowState WindowState { get; set; }
