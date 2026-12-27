@@ -5,6 +5,24 @@ All notable changes to **MicSwitch-Revamped** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.8] - 2026-12-27
+
+### Fixed
+- **Inert hotkey entries**: an entry whose slots are all unbound ("None") is now dropped like one
+  with empty keys - inert records no longer accumulate, and an empty entry is no longer recreated
+  right after "Reset all hotkeys" (the reload that follows a reset used to re-emit stored values
+  into the save pipeline, and one of those echoes rebuilt the entry the reset had just wiped).
+- **Settings lost on a fast device switch**: per-device edits (hotkeys, mute mode / initial state,
+  notification settings) are captured at the moment they are made, so switching devices inside the
+  debounce window can no longer lose the last edit or write it against the wrong device.
+
+### Changed
+- **Settings saves**: config-driven reloads no longer feed their own values back into the save
+  pipelines, so a reload no longer schedules a redundant rewrite.
+- **"Reset all hotkeys"**: the tooltip now says the button also clears the per-device mute-mode /
+  initial-state overrides (the behavior is unchanged - it always wiped them - the wording was the
+  gap).
+
 ## [0.1.7] - 2026-12-27
 
 ### Fixed

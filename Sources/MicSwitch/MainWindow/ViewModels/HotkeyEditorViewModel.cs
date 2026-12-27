@@ -34,6 +34,12 @@ namespace MicSwitch.MainWindow.ViewModels
 
         public HotkeyConfig Properties { get; private set; }
 
+        /// <summary>
+        ///     True while <see cref="Load"/> applies stored values: the property emissions a reload
+        ///     produces are config echoes, not user edits, and the save pipelines filter them out
+        /// </summary>
+        public bool IsLoading { get; private set; }
+
         public HotkeyGesture Key { get; set; }
         
         public string Description { get; set; }
@@ -57,6 +63,7 @@ namespace MicSwitch.MainWindow.ViewModels
 
         public void Load(HotkeyConfig config)
         {
+            IsLoading = true;
             try
             {
                 Key = hotkeyConverter.ConvertFromString(config.Key ?? string.Empty);
@@ -73,6 +80,10 @@ namespace MicSwitch.MainWindow.ViewModels
                 // parsed entry would otherwise keep whatever the editor had before
                 SuppressKey = false;
                 IgnoreModifiers = false;
+            }
+            finally
+            {
+                IsLoading = false;
             }
         }
     }

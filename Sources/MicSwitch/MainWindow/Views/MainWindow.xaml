@@ -446,7 +446,7 @@
                         st:AutoGrid.RowHeightOverride="40">
                         <eye:ButtonEx Command="{Binding MicrophoneController.ResetAllHotkeysCommand}"
                                       Icon="&#xf0e2;"
-                                      ToolTip="Clears the per-device hotkey bindings of every microphone device"
+                                      ToolTip="Clears the per-device hotkey bindings and the per-device mute-mode/initial-state overrides of every microphone device"
                                       Content="Reset all hotkeys" />
                         <StackPanel Orientation="Horizontal"
                                     Margin="5,0,0,0"

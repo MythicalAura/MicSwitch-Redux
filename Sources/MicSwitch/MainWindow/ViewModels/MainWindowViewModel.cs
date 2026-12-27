@@ -8,6 +8,7 @@ using Microsoft.Win32;
 using MicSwitch.MainWindow.Models;
 using MicSwitch.Modularity;
 using MicSwitch.Services;
+using PoeShared.Audio.Models;
 using PoeShared.Audio.Services;
 using PoeShared.Squirrel.Updater;
 using Application = System.Windows.Application;
@@ -33,6 +34,13 @@ namespace MicSwitch.MainWindow.ViewModels
         private readonly IStartupManager startupManager;
         private readonly IAppArguments appArguments;
         private readonly IApplicationAccessor applicationAccessor;
+        private readonly DeviceScopedSaveBuffer<DeviceNotificationEdit> pendingNotificationSettings = new();
+
+        // Set while ReloadNotificationUi writes the config's values into the UI: the property
+        // emissions those assignments produce are echoes of the config, not user edits, and the
+        // save pipeline filters them out instead of scheduling a redundant (or, mid-switch,
+        // misdirected) save
+        private bool isReloadingNotifications;
 
         private static readonly Binder<MainWindowViewModel> Binder = new();
 
@@ -129,18 +137,23 @@ namespace MicSwitch.MainWindow.ViewModels
                 .AddTo(Anchors);
 
             // Edits to the selectors/volume/output device are persisted back to the selected device's
-            // entry (or the global values for the "All devices"/empty selection)
+            // entry (or the global values for the "All devices"/empty selection). Every edit is
+            // captured against the device selected at that moment, so a switch inside the debounce
+            // window can no longer make the save read the new device's state and drop the edit made
+            // on the old one; the reload echoes are filtered out instead
             Observable.Merge(
                     AudioSelectorWhenMuted.ObservableForProperty(x => x.SelectedValue, skipInitial: true).ToUnit(),
                     AudioSelectorWhenUnmuted.ObservableForProperty(x => x.SelectedValue, skipInitial: true).ToUnit(),
                     WaveOutDeviceSelector.ObservableForProperty(x => x.SelectedItem, skipInitial: true).ToUnit(),
                     this.ObservableForProperty(x => x.AudioNotificationVolume, skipInitial: true).ToUnit())
+                .Where(_ => !isReloadingNotifications)
+                .Do(_ => CaptureNotificationSettingsEdit())
                 .Throttle(ConfigPersistence.ThrottlingTimeout)
                 // On the UI scheduler like every other config pipeline: the save cascades
                 // synchronously through the config provider's events, and a worker-thread save
                 // racing the other pipelines interleaved its stale clone with newer writes
                 .ObserveOn(uiScheduler)
-                .SubscribeSafe(() => SaveDeviceNotifications(), Log.HandleUiException)
+                .SubscribeSafe(() => SavePendingNotificationSettings(), Log.HandleUiException)
                 .AddTo(Anchors);
 
             this.WhenAnyValue(x => x.WindowState)
@@ -356,64 +369,89 @@ namespace MicSwitch.MainWindow.ViewModels
         /// <summary>
         ///     Loads the notification settings of the currently selected device into the UI: the
         ///     device's own entry, or the global defaults when it has none (or the selection is
-        ///     empty / "All devices"). The throttled save pipeline fires after this reload finished
-        ///     and skips the write through <see cref="ConfigPersistence.SaveIfChanged"/>: the values
-        ///     applied from the config serialize identically to it, so reloading never feeds back
-        ///     into a config write.
+        ///     empty / "All devices"). The assignments below are config echoes, not user edits -
+        ///     the flag lets the save pipeline filter their emissions instead of scheduling a
+        ///     redundant save.
         /// </summary>
         private void ReloadNotificationUi()
         {
+            isReloadingNotifications = true;
+            try
+            {
+                var deviceId = MicrophoneController.DeviceId;
+                var config = configProvider.ActualConfig;
+                var settings = DeviceNotificationPolicy.GetEffective(config, deviceId.LineId);
+                var outputDeviceId = DeviceNotificationPolicy.GetOutputDeviceId(config, deviceId.LineId);
+                Log.Debug($"Applying notification settings for '{deviceId}' (global defaults: {DeviceNotificationPolicy.IsGlobalTarget(deviceId.LineId)}): on={settings.On}, off={settings.Off}, volume={settings.Volume}, output={outputDeviceId}");
+                AudioSelectorWhenUnmuted.SelectedValue = settings.On;
+                AudioSelectorWhenMuted.SelectedValue = settings.Off;
+                AudioNotificationVolume = settings.Volume;
+                WaveOutDeviceSelector.SelectById(outputDeviceId);
+            }
+            finally
+            {
+                isReloadingNotifications = false;
+            }
+        }
+
+        /// <summary>A captured notification-settings edit: the UI values at edit time.</summary>
+        private sealed record DeviceNotificationEdit(string On, string Off, float Volume, string Output);
+
+        private void CaptureNotificationSettingsEdit()
+        {
             var deviceId = MicrophoneController.DeviceId;
-            var config = configProvider.ActualConfig;
-            var settings = DeviceNotificationPolicy.GetEffective(config, deviceId.LineId);
-            var outputDeviceId = DeviceNotificationPolicy.GetOutputDeviceId(config, deviceId.LineId);
-            Log.Debug($"Applying notification settings for '{deviceId}' (global defaults: {DeviceNotificationPolicy.IsGlobalTarget(deviceId.LineId)}): on={settings.On}, off={settings.Off}, volume={settings.Volume}, output={outputDeviceId}");
-            AudioSelectorWhenUnmuted.SelectedValue = settings.On;
-            AudioSelectorWhenMuted.SelectedValue = settings.Off;
-            AudioNotificationVolume = settings.Volume;
-            WaveOutDeviceSelector.SelectById(outputDeviceId);
+            // Global targets ("All devices"/empty) share one buffer key so their edits collapse
+            // into the latest value instead of racing each other at save time
+            var lineId = DeviceNotificationPolicy.IsGlobalTarget(deviceId.LineId) ? MMDeviceId.All.LineId : deviceId.LineId;
+            pendingNotificationSettings.Capture(lineId, new DeviceNotificationEdit(
+                AudioSelectorWhenUnmuted.SelectedValue,
+                AudioSelectorWhenMuted.SelectedValue,
+                AudioNotificationVolume,
+                WaveOutDeviceSelector.SelectedItem?.Id));
+            Log.Debug(() => $"Captured notification-settings edit for '{lineId}'");
         }
 
         /// <summary>
-        ///     Persists the notification settings currently shown in the UI: the selected device's
-        ///     own entry, or the global defaults when the selection is empty / "All devices". An
-        ///     entry that merely duplicates the global defaults is pruned instead of stored. The
-        ///     write goes through <see cref="ConfigPersistence.SaveIfChanged"/> so a reload that
-        ///     applied the config's own values never feeds back into a redundant save.
+        ///     Persists the captured notification-settings edits: each device's own entry, or the
+        ///     global defaults for the "All devices"/empty selection. An entry that merely
+        ///     duplicates the global defaults is pruned instead of stored. The write goes through
+        ///     <see cref="ConfigPersistence.SaveIfChanged"/> so a redundant save never feeds back.
         /// </summary>
-        private void SaveDeviceNotifications()
+        private void SavePendingNotificationSettings()
         {
-            var deviceId = MicrophoneController.DeviceId;
-            var isGlobal = DeviceNotificationPolicy.IsGlobalTarget(deviceId.LineId);
-            var on = AudioSelectorWhenUnmuted.SelectedValue;
-            var off = AudioSelectorWhenMuted.SelectedValue;
-            var volume = AudioNotificationVolume;
-            // The selector never resolves to null in practice (it falls back to the default device);
-            // if it ever does, keep the stored value instead of wiping it
-            var outputDeviceId = WaveOutDeviceSelector.SelectedItem?.Id
-                                   ?? DeviceNotificationPolicy.GetOutputDeviceId(configProvider.ActualConfig, deviceId.LineId);
-            Log.Debug($"Saving notification settings for '{(isGlobal ? "global defaults" : deviceId.LineId)}': on={on}, off={off}, volume={volume}, output={outputDeviceId}");
+            var pending = pendingNotificationSettings.Drain();
+            if (pending.Count == 0)
+            {
+                return;
+            }
 
             var config = configProvider.ActualConfig.CloneJson();
-            if (isGlobal)
+            // Global defaults first: the per-device pruning below compares against them
+            foreach (var (lineId, edit) in pending.Where(x => DeviceNotificationPolicy.IsGlobalTarget(x.Key)))
             {
-                config.Notifications = new TwoStateNotification {On = on, Off = off};
-                config.NotificationVolume = volume;
-                config.OutputDeviceId = outputDeviceId;
+                Log.Debug($"Saving global notification defaults: on={edit.On}, off={edit.Off}, volume={edit.Volume}, output={edit.Output}");
+                config.Notifications = new TwoStateNotification {On = edit.On, Off = edit.Off};
+                config.NotificationVolume = edit.Volume;
+                // The selector never resolves to null in practice (it falls back to the default
+                // device); if it ever does, keep the stored value instead of wiping it
+                config.OutputDeviceId = edit.Output ?? config.OutputDeviceId;
             }
-            else
+
+            foreach (var (lineId, edit) in pending.Where(x => !DeviceNotificationPolicy.IsGlobalTarget(x.Key)))
             {
                 // hand-edited configs may carry an explicit null (the startup repair normally
                 // replaces it already): treat it as empty instead of crashing
                 config.DeviceNotifications ??= new Dictionary<string, DeviceNotificationSettings>();
-                var settings = new DeviceNotificationSettings {On = on, Off = off, Volume = volume, OutputDevice = outputDeviceId};
+                var outputDeviceId = edit.Output ?? DeviceNotificationPolicy.GetOutputDeviceId(config, lineId);
+                Log.Debug($"Saving notification settings for '{lineId}': on={edit.On}, off={edit.Off}, volume={edit.Volume}, output={outputDeviceId}");
+                var settings = new DeviceNotificationSettings {On = edit.On, Off = edit.Off, Volume = edit.Volume, OutputDevice = outputDeviceId};
                 if (DeviceNotificationPolicy.IsGlobalDefault(settings, config))
                 {
-                    config.DeviceNotifications.Remove(deviceId.LineId);
+                    config.DeviceNotifications.Remove(lineId);
                 }
                 else
                 {
-                    config.DeviceNotifications[deviceId.LineId] = settings;
+                    config.DeviceNotifications[lineId] = settings;
                 }
             }
 

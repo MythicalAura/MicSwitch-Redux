@@ -89,5 +89,72 @@ namespace MicSwitch.Tests.Modularity
             };
             entry.IsEmpty().ShouldBeTrue();
         }
+
+        [Test]
+        public void ShouldTreatEntryWithAllSlotsSerializedAsNoneAsEmpty()
+        {
+            // The editor serializes an unbound slot as "None" (HotkeyConverter's empty-gesture
+            // name), so an entry whose slots are all "None" carries nothing worth storing - it
+            // must be dropped like an all-null-keys entry, not kept as an inert record
+            AllSlotsSerializedAsNone().IsEmpty().ShouldBeTrue();
+        }
+
+        [Test]
+        public void ShouldTreatEntryWithNoneSlotsAndMuteModeOverrideAsNotEmpty()
+        {
+            var entry = AllSlotsSerializedAsNone();
+            entry.MuteMode = MuteMode.PushToTalk;
+            entry.IsEmpty().ShouldBeFalse();
+        }
+
+        [Test]
+        public void ShouldTreatEntryWithNoneSlotsAndInitialStateOverrideAsNotEmpty()
+        {
+            var entry = AllSlotsSerializedAsNone();
+            entry.InitialMicrophoneState = MicrophoneState.Mute;
+            entry.IsEmpty().ShouldBeFalse();
+        }
+
+        [Test]
+        public void ShouldTreatEntryWithGestureAmongNoneSlotsAsNotEmpty()
+        {
+            var entry = AllSlotsSerializedAsNone();
+            entry.HotkeyForMute = new HotkeyConfig { Key = "Ctrl+M" };
+            entry.IsEmpty().ShouldBeFalse();
+        }
+
+        [Test]
+        public void ShouldTreatMixedNoneAndNullSlotsAsEmpty()
+        {
+            // "None", null/whitespace keys and default flags are all the same thing: unbound
+            var entry = new DeviceHotkeyBindings
+            {
+                Hotkey = new HotkeyConfig { Key = "None", AlternativeKey = "None" },
+                HotkeyForToggle = new HotkeyConfig(),
+                HotkeyForMute = new HotkeyConfig { Key = "None" },
+                HotkeyForUnmute = new HotkeyConfig { AlternativeKey = "None" },
+                HotkeyForPushToTalk = new HotkeyConfig { Key = "  ", AlternativeKey = string.Empty },
+                HotkeyForPushToMute = new HotkeyConfig()
+            };
+            entry.IsEmpty().ShouldBeTrue();
+        }
+
+        private static DeviceHotkeyBindings AllSlotsSerializedAsNone()
+        {
+            return new DeviceHotkeyBindings
+            {
+                Hotkey = NoneSlot(),
+                HotkeyForToggle = NoneSlot(),
+                HotkeyForMute = NoneSlot(),
+                HotkeyForUnmute = NoneSlot(),
+                HotkeyForPushToTalk = NoneSlot(),
+                HotkeyForPushToMute = NoneSlot()
+            };
+        }
+
+        private static HotkeyConfig NoneSlot()
+        {
+            return new HotkeyConfig { Key = "None", AlternativeKey = "None" };
+        }
     }
 }

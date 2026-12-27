@@ -5,6 +5,9 @@ namespace MicSwitch.MainWindow.ViewModels
     internal interface IHotkeyEditorViewModel : IDisposableReactiveObject
     {
         HotkeyConfig Properties { get; }
+
+        /// <summary>True while <see cref="Load"/> applies stored values (config echoes, not user edits).</summary>
+        bool IsLoading { get; }
         
         string Description { get; set; }
         

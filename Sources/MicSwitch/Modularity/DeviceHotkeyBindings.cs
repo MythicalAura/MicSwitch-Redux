@@ -1,3 +1,4 @@
+using System;
 using MicSwitch.MainWindow.Models;
 
 namespace MicSwitch.Modularity
@@ -46,10 +47,22 @@ namespace MicSwitch.Modularity
                    MuteMode == null && InitialMicrophoneState == null;
         }
 
+        /// <summary>
+        ///     The key <c>HotkeyConverter</c> serializes an empty gesture to (its private
+        ///     <c>NoneHotkeyName</c>, mirrored here): a slot holding it is unbound, not a bind -
+        ///     <c>DeviceHotkeyManager</c> converts it back to an empty gesture and registers nothing.
+        /// </summary>
+        private const string UnboundGestureKey = "None";
+
         private static bool IsSlotEmpty(HotkeyConfig slot)
         {
-            return string.IsNullOrWhiteSpace(slot?.Key) && string.IsNullOrWhiteSpace(slot?.AlternativeKey) &&
+            return IsGestureKeyEmpty(slot?.Key) && IsGestureKeyEmpty(slot?.AlternativeKey) &&
                    !(slot?.Suppress ?? false) && !(slot?.IgnoreModifiers ?? false);
+        }
+
+        private static bool IsGestureKeyEmpty(string key)
+        {
+            return string.IsNullOrWhiteSpace(key) || string.Equals(key, UnboundGestureKey, StringComparison.Ordinal);
         }
     }
 }
