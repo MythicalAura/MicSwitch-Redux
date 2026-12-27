@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Linq.Expressions;
@@ -31,21 +32,39 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
     ///     listenables replay and cascade like the real ones, a fake device controller and real
     ///     hotkey editors). The scenarios are the ones a 250 ms debounce window makes possible:
     ///     an edit that races a deliberate reset, a device switch away-and-back inside the
-    ///     window, and a stale emission made while a switch's reload is still pending.
-    ///     Ordering is structural, not sleep-based: every edit, switch and command is marshalled
-    ///     as a work item on the UI scheduler, so an item queued later (an edit made after a
-    ///     switch) is guaranteed to run after the work items the earlier step queued (its
-    ///     reloads) - the ordering the single UI thread gives in production. The only remaining
-    ///     wait is the production throttle's drain: Throttle debounces on a real-time timer
-    ///     (CurrentThreadScheduler) that no test scheduler can virtualize.
+    ///     window, a stale emission made while a switch's reload is still pending, and edits made
+    ///     across a reload whose flush save fails.
+    ///     Ordering is deterministic on two axes:
+    ///     - Construction: the VM subscribes to config listenables whose replays are delivered on
+    ///       the UI scheduler (ObserveOn) and can cascade into reloads. <see cref="SettleUi"/>
+    ///       runs barrier items after that work and waits for each, so the scheduler is idle - and
+    ///       no replay can clobber - before the test body assigns <see cref="MicrophoneControllerViewModel.DeviceId"/>.
+    ///     - Within a test: an operation that changes the selected device queues reloads on the
+    ///       scheduler; the operations that depend on them (an edit made after a switch) are
+    ///       scheduled from inside the switching item, so they are queued after those reloads and
+    ///       run after them - the ordering the single UI thread gives in production.
+    ///     The one remaining real-time dependency is the production throttle's drain: Throttle
+    ///     debounces on a real-time timer (CurrentThreadScheduler) that no test scheduler can
+    ///     virtualize, so positive assertions poll for the resulting config state
+    ///     (<see cref="WaitUntil"/>) and negative ones wait out the debounce window.
     /// </summary>
     [TestFixture]
     [Apartment(ApartmentState.STA)]
     public class MicrophoneControllerViewModelFixture
     {
-        // The production throttle debounces on a real-time timer; this wait covers it with margin.
-        // The ordering of the test steps themselves is structural (work items on the UI scheduler)
-        private static readonly TimeSpan DrainWait = TimeSpan.FromMilliseconds(600);
+        // Polling cadence and ceiling for positive assertions: the drain lands ~250 ms after the
+        // last capture, so the ceiling is generous and the wait normally returns much sooner
+        private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(20);
+        private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(3);
+
+        // Bounded wait for negative assertions: a wrongly-captured edit would reach the throttle
+        // and drain within the debounce window, so waiting past it proves the capture never happened
+        private static readonly TimeSpan DebounceMargin = TimeSpan.FromMilliseconds(500);
+
+        // Barriers run after construction to flush the listenable replays and the reloads they
+        // cascade into. A replay queues its reloads while it runs, so more than one barrier is
+        // scheduled - each waits for the previous one, flushing one cascade level at a time
+        private const int ConstructorCascadeBarriers = 5;
 
         private ReadOnlyObservableCollectionEx<MMDeviceId> devices;
         private FakeConfigProvider<MicSwitchConfig> configProvider;
@@ -118,6 +137,10 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
                 configProvider,
                 hotkeyConfigProvider,
                 uiScheduler);
+
+            // Flush the constructor's listenable replays (and the reloads they cascade into) before
+            // the test body touches the VM, so a replay can't clobber the test's device selection
+            SettleUi();
         }
 
         [TearDown]
@@ -127,6 +150,41 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
             deviceController?.Dispose();
             devices?.Dispose();
             uiScheduler?.Dispose();
+        }
+
+        /// <summary>
+        ///     Runs barrier items on the UI scheduler and waits for each, flushing the constructor's
+        ///     asynchronous listenable replays and the reloads they cascade into. After it returns the
+        ///     scheduler is idle, so the test body can assign the selected device without racing a
+        ///     replay that would overwrite it (and re-arm the transition guards).
+        /// </summary>
+        private void SettleUi()
+        {
+            for (var i = 0; i < ConstructorCascadeBarriers; i++)
+            {
+                using var barrier = new ManualResetEventSlim(false);
+                uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
+                {
+                    barrier.Set();
+                    return Disposable.Empty;
+                });
+
+                barrier.Wait(TimeSpan.FromSeconds(5));
+            }
+        }
+
+        /// <summary>
+        ///     Polls until the condition holds (or the timeout elapses). Used to synchronize a
+        ///     positive assertion with the throttle's real-time drain instead of sleeping a fixed
+        ///     amount: the wait returns as soon as the expected config state lands.
+        /// </summary>
+        private static void WaitUntil(Func<bool> condition)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (!condition() && stopwatch.Elapsed < DrainTimeout)
+            {
+                Thread.Sleep(PollInterval);
+            }
         }
 
         [Test]
@@ -157,7 +215,10 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
                 vm.ResetAllHotkeysCommand.Execute(null);
                 return Disposable.Empty;
             });
-            Thread.Sleep(DrainWait);
+
+            // wait out the debounce window: the edit's drain must find the buffer cleared by the
+            // reset and therefore must not resurrect the wiped entry
+            Thread.Sleep(DebounceMargin);
 
             // only the reset saved; the stale snapshot must not have resurrected the entry
             hotkeyConfigProvider.SaveCount.ShouldBe(1);
@@ -196,12 +257,16 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
 
                 return Disposable.Empty;
             });
-            Thread.Sleep(DrainWait);
+
+            // poll for the drained result: both edits land under A once the throttle drain fires
+            WaitUntil(() =>
+                hotkeyConfigProvider.ActualConfig.DeviceHotkeys.TryGetValue(deviceA.LineId, out var entry) &&
+                entry.Hotkey.Key == "M" && entry.HotkeyForToggle.Key == "N");
 
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys.ShouldContainKey(deviceA.LineId);
-            var entry = hotkeyConfigProvider.ActualConfig.DeviceHotkeys[deviceA.LineId];
-            entry.Hotkey.Key.ShouldBe("M");
-            entry.HotkeyForToggle.Key.ShouldBe("N");
+            var result = hotkeyConfigProvider.ActualConfig.DeviceHotkeys[deviceA.LineId];
+            result.Hotkey.Key.ShouldBe("M");
+            result.HotkeyForToggle.Key.ShouldBe("N");
         }
 
         [Test]
@@ -226,9 +291,10 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
             vm.Hotkey.Key = new HotkeyGesture(Key.M);
             release.Set();
 
-            // let the blocker finish and the queued reloads run; no throttled drain can fire
-            // (the stale emission never reached the throttle), so the config must stay clean
-            Thread.Sleep(DrainWait);
+            // let the blocker finish and the queued reloads run; wait out the debounce window so
+            // that had the stale emission reached the throttle it would have drained by now (it
+            // never should), leaving the config clean
+            Thread.Sleep(DebounceMargin);
 
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys.ShouldNotContainKey(deviceB.LineId);
         }
@@ -272,7 +338,11 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
 
                 return Disposable.Empty;
             });
-            Thread.Sleep(DrainWait);
+
+            // poll for the drained result: edit 2 lands under B once the throttle drain fires
+            WaitUntil(() =>
+                hotkeyConfigProvider.ActualConfig.DeviceHotkeys.TryGetValue(deviceB.LineId, out var entry) &&
+                entry.HotkeyForToggle.Key == "OemPlus");
 
             // edit 2 must have been captured and saved despite the failed flush before it
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys.ShouldContainKey(deviceB.LineId);
@@ -311,7 +381,11 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
 
                 return Disposable.Empty;
             });
-            Thread.Sleep(DrainWait);
+
+            // poll for the drained result: B's per-device mode override lands once the drain fires
+            WaitUntil(() =>
+                hotkeyConfigProvider.ActualConfig.DeviceHotkeys.TryGetValue(deviceB.LineId, out var entry) &&
+                entry.MuteMode == MuteMode.PushToMute);
 
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys.ShouldContainKey(deviceB.LineId);
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys[deviceB.LineId].MuteMode
@@ -347,7 +421,11 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
                 vm.ResetAllHotkeysCommand.Execute(null);
                 return Disposable.Empty;
             });
-            Thread.Sleep(DrainWait);
+
+            // poll for the spared global edit to land, then wait out the debounce window so a
+            // resurrected per-device entry (there should be none) would show up
+            WaitUntil(() => hotkeyConfigProvider.ActualConfig.MuteMode == MuteMode.PushToTalk);
+            Thread.Sleep(DebounceMargin);
 
             // the global mode edit is persisted alongside the reset, the per-device entry stays wiped
             hotkeyConfigProvider.ActualConfig.MuteMode.ShouldBe(MuteMode.PushToTalk);
@@ -379,7 +457,10 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
                 vm.ResetAllHotkeysCommand.Execute(null);
                 return Disposable.Empty;
             });
-            Thread.Sleep(DrainWait);
+
+            // wait out the debounce window: the per-device edit's drain must not resurrect the
+            // entry the reset wiped, and the global default must stay untouched
+            Thread.Sleep(DebounceMargin);
 
             // the override must not resurrect the wiped entry, and the global default stays untouched
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys.ShouldBeEmpty();
