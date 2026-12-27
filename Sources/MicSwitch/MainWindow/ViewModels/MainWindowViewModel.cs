@@ -36,6 +36,13 @@ namespace MicSwitch.MainWindow.ViewModels
         private readonly IApplicationAccessor applicationAccessor;
         private readonly DeviceScopedSaveBuffer<DeviceNotificationEdit> pendingNotificationSettings = new();
 
+        private readonly IScheduler uiScheduler;
+
+        // A failed drain re-queues its edits and schedules a capped-backoff retry: the throttle
+        // window whose drain failed is consumed by the failure, so without a retry the re-queued
+        // edits would wait for the next user edit or reload to be persisted
+        private readonly ConfigSaveRetry notificationSaveRetry;
+
         // Set while ReloadNotificationUi writes the config's values into the UI: the property
         // emissions those assignments produce are echoes of the config, not user edits, and the
         // save pipeline filters them out instead of scheduling a redundant (or, mid-switch,
@@ -87,6 +94,8 @@ namespace MicSwitch.MainWindow.ViewModels
             this.soundPlayer = soundPlayer;
             this.viewController = viewController;
             this.rng = rng;
+            this.uiScheduler = uiScheduler;
+            notificationSaveRetry = new ConfigSaveRetry(uiScheduler, SavePendingNotificationSettings, Log).AddTo(Anchors);
 
             MicrophoneController = microphoneController.AddTo(Anchors);
             ApplicationUpdater = appUpdater.AddTo(Anchors);
@@ -483,19 +492,22 @@ namespace MicSwitch.MainWindow.ViewModels
             try
             {
                 ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Notification settings");
+                notificationSaveRetry.Reset();
             }
             catch (Exception e)
             {
                 // Same failure-tolerant flush as the microphone controller pipelines: re-queue
-                // the drained edits (immutable snapshots) so the next save retries them, and
-                // let the reload continue to load the current device's settings instead of
-                // propagating - a stale UI plus a cleared guard would misdirect the next capture
+                // the drained edits (immutable snapshots) so the capped-backoff retry persists
+                // them, and let the reload continue to load the current device's settings
+                // instead of propagating - a stale UI plus a cleared guard would misdirect the
+                // next capture
                 foreach (var (lineId, edit) in pending)
                 {
                     pendingNotificationSettings.Capture(lineId, edit);
                 }
 
-                Log.Warn($"Failed to save notification settings, re-queued {pending.Count} edit(s) for the next save", e);
+                Log.Warn($"Failed to save notification settings, re-queued {pending.Count} edit(s) for a retry", e);
+                notificationSaveRetry.ScheduleNextAttempt();
             }
         }
 

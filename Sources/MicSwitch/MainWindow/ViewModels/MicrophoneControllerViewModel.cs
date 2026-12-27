@@ -18,6 +18,14 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
     private readonly DeviceScopedSaveBuffer<DeviceHotkeyBindings> pendingHotkeyBindings = new();
     private readonly DeviceScopedSaveBuffer<DeviceModeEdit> pendingModeSettings = new();
 
+    private readonly IScheduler uiScheduler;
+
+    // A failed drain re-queues its edits and schedules a capped-backoff retry: the throttle
+    // window whose drain failed is consumed by the failure, so without a retry the re-queued
+    // edits would wait for the next user edit or reload to be persisted
+    private readonly ConfigSaveRetry hotkeySaveRetry;
+    private readonly ConfigSaveRetry modeSaveRetry;
+
     // Set while config-driven reloads write their values into the UI: the property emissions those
     // assignments produce are echoes of the config, not user edits, and the save pipelines filter
     // them out instead of scheduling a redundant (or, mid-switch, misdirected) save
@@ -40,6 +48,9 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
     {
         this.configProvider = configProvider;
         this.hotkeyConfigProvider = hotkeyConfigProvider;
+        this.uiScheduler = uiScheduler;
+        hotkeySaveRetry = new ConfigSaveRetry(uiScheduler, SavePendingHotkeyBindings, Log).AddTo(Anchors);
+        modeSaveRetry = new ConfigSaveRetry(uiScheduler, SavePendingModeSettings, Log).AddTo(Anchors);
 
         // The hotkey editors always show and edit the bindings of the currently selected device
         Hotkey = PrepareDeviceHotkey("Mute/Un-mute microphone (selected device)", x => x.Hotkey, (entry, value) => entry.Hotkey = value);
@@ -367,22 +378,24 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         try
         {
             ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, config, Log, "Per-device hotkey bindings");
+            hotkeySaveRetry.Reset();
         }
         catch (Exception e)
         {
             // The provider rejected the save: re-queue every drained edit instead of losing it.
             // The snapshots are the UI state captured at edit time (independent of the editors)
-            // keyed by the device they were made on, so the next save - the reload's continuation
-            // or the next edit's throttled drain - persists them under the right device. Not
-            // rethrown on purpose: the reload must continue to load the new device's state; a
-            // failed flush that left the editors stale while the switch guard cleared would let
-            // the next capture snapshot the previous device's values under the new device's key
+            // keyed by the device they were made on, so the capped-backoff retry persists them
+            // under the right device. Not rethrown on purpose: the reload must continue to load
+            // the new device's state; a failed flush that left the editors stale while the
+            // switch guard cleared would let the next capture snapshot the previous device's
+            // values under the new device's key
             foreach (var (lineId, snapshot) in pending)
             {
                 pendingHotkeyBindings.Capture(lineId, snapshot);
             }
 
-            Log.Warn($"Failed to save per-device hotkey bindings, re-queued {pending.Count} edit(s) for the next save", e);
+            Log.Warn($"Failed to save per-device hotkey bindings, re-queued {pending.Count} edit(s) for a retry", e);
+            hotkeySaveRetry.ScheduleNextAttempt();
         }
     }
 
@@ -520,19 +533,21 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         try
         {
             ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, hotkeyConfig, Log, "Mute mode/initial state");
+            modeSaveRetry.Reset();
         }
         catch (Exception e)
         {
             // Same failure-tolerant flush as the hotkey pipeline: re-queue the drained edits
-            // (immutable snapshots) so the next save retries them under the right device, and
-            // let the reload continue to load the new device's settings instead of propagating -
-            // a stale UI plus a cleared guard would misdirect the next capture
+            // (immutable snapshots) so the capped-backoff retry persists them under the right
+            // device, and let the reload continue to load the new device's settings instead of
+            // propagating - a stale UI plus a cleared guard would misdirect the next capture
             foreach (var (lineId, edit) in pending)
             {
                 pendingModeSettings.Capture(lineId, edit);
             }
 
-            Log.Warn($"Failed to save mute mode/initial state edits, re-queued {pending.Count} edit(s) for the next save", e);
+            Log.Warn($"Failed to save mute mode/initial state edits, re-queued {pending.Count} edit(s) for a retry", e);
+            modeSaveRetry.ScheduleNextAttempt();
         }
     }
 

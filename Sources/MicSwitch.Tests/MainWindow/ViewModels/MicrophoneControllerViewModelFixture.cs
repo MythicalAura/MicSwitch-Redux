@@ -169,7 +169,10 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
                     return Disposable.Empty;
                 });
 
-                barrier.Wait(TimeSpan.FromSeconds(5));
+                // fail loudly instead of proceeding racy: a timed-out barrier means the
+                // scheduler never drained the queued work, so a replay could still clobber
+                barrier.Wait(TimeSpan.FromSeconds(5))
+                    .ShouldBeTrue("the UI scheduler did not finish the constructor's queued work in time");
             }
         }
 
@@ -359,6 +362,12 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
             // throwing save, so the editors still showed A's Hotkey = N and edit 2's capture
             // snapshotted it into B's entry
             hotkeyConfigProvider.ActualConfig.DeviceHotkeys[deviceB.LineId].Hotkey.Key.ShouldBe("None");
+
+            // exactly one successful save: the failed flush never reached the provider and the
+            // final drain persisted both edits. A missed injection (edit 1's throttle drain won
+            // a >250 ms scheduler-stall race and saved before the flag was armed) would show up
+            // as two saves - a loud failure instead of a silent path swap
+            hotkeyConfigProvider.SaveCount.ShouldBe(1);
         }
 
         [Test]
@@ -410,6 +419,109 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
 
             // the global default stays untouched: a per-device edit must not leak into it
             hotkeyConfigProvider.ActualConfig.MuteMode.ShouldBe(MuteMode.ToggleMute);
+
+            // exactly one successful save (same missed-injection detection as the hotkey test)
+            hotkeyConfigProvider.SaveCount.ShouldBe(1);
+        }
+
+        [Test]
+        public void ShouldRetryRequeuedEditsAfterAFailedDrainWithoutAnyFurtherEvent()
+        {
+            vm.DeviceId = deviceA;
+
+            // edit 1 on A: captured; its throttle window opens
+            uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
+            {
+                vm.Hotkey.Key = new HotkeyGesture(Key.N);
+                return Disposable.Empty;
+            });
+
+            // the window's drain fails: the failed drain consumed the window, so the re-queued
+            // edit has no remaining trigger to be persisted - without the capped-backoff retry
+            // it would sit in memory until the next edit or reload
+            hotkeyConfigProvider.ThrowOnNextSave = true;
+
+            // no further edit, no switch: the retry must persist the edit on its own
+            WaitUntil(() =>
+                hotkeyConfigProvider.ActualConfig.DeviceHotkeys.TryGetValue(deviceA.LineId, out var entry) &&
+                entry.Hotkey.Key == "N");
+
+            hotkeyConfigProvider.ActualConfig.DeviceHotkeys
+                .TryGetValue(deviceA.LineId, out var saved)
+                .ShouldBeTrue("the re-queued edit should have been retried and saved without any further edit");
+            saved.Hotkey.Key.ShouldBe("N");
+
+            // the retry's drain was the only save (the failed drain never reached the provider)
+            hotkeyConfigProvider.SaveCount.ShouldBe(1);
+        }
+
+        [Test]
+        public void ShouldRetryRequeuedModeEditsAfterAFailedDrainWithoutAnyFurtherEvent()
+        {
+            vm.DeviceId = deviceA;
+
+            // edit 1 on A (the default mode is ToggleMute): captured; its throttle window opens
+            uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
+            {
+                vm.MuteMode = MuteMode.PushToTalk;
+                return Disposable.Empty;
+            });
+
+            // the window's drain fails: the re-queued edit has no remaining trigger without a retry
+            hotkeyConfigProvider.ThrowOnNextSave = true;
+
+            WaitUntil(() =>
+                hotkeyConfigProvider.ActualConfig.DeviceHotkeys.TryGetValue(deviceA.LineId, out var entry) &&
+                entry.MuteMode == MuteMode.PushToTalk);
+
+            hotkeyConfigProvider.ActualConfig.DeviceHotkeys
+                .TryGetValue(deviceA.LineId, out var saved)
+                .ShouldBeTrue("the re-queued mode edit should have been retried and saved without any further edit");
+            saved.MuteMode.ShouldBe(MuteMode.PushToTalk);
+
+            // the global default stays untouched: a per-device edit must not leak into it
+            hotkeyConfigProvider.ActualConfig.MuteMode.ShouldBe(MuteMode.ToggleMute);
+        }
+
+        [Test]
+        public void ShouldSelfRetryFlushFailureThroughTheOpenThrottleWindow()
+        {
+            // the config already holds an entry for A, so the flush's save has something to write
+            var initial = new MicSwitchHotkeyConfig();
+            initial.DeviceHotkeys[deviceA.LineId] = new DeviceHotkeyBindings
+            {
+                Hotkey = new HotkeyConfig { Key = "M" }
+            };
+            hotkeyConfigProvider.Replace(initial);
+            vm.DeviceId = deviceA;
+
+            // edit 1 on A: captured; its throttle window opens
+            uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
+            {
+                vm.Hotkey.Key = new HotkeyGesture(Key.N);
+                return Disposable.Empty;
+            });
+
+            // the switch's reload flush drains edit 1 and its save throws (re-queueing it);
+            // no further edit or switch follows
+            hotkeyConfigProvider.ThrowOnNextSave = true;
+            uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
+            {
+                vm.DeviceId = deviceB;
+                return Disposable.Empty;
+            });
+
+            // the window opened by edit 1's capture is still open when the flush fails, so its
+            // expiry drain re-saves the re-queued edit without any further event (the capped
+            // backoff retry scheduled by the failure is a no-op afterwards - the buffer is empty)
+            WaitUntil(() =>
+                hotkeyConfigProvider.ActualConfig.DeviceHotkeys.TryGetValue(deviceA.LineId, out var entry) &&
+                entry.Hotkey.Key == "N");
+
+            hotkeyConfigProvider.ActualConfig.DeviceHotkeys
+                .TryGetValue(deviceA.LineId, out var saved)
+                .ShouldBeTrue();
+            saved.Hotkey.Key.ShouldBe("N");
         }
 
         [Test]
