@@ -5,6 +5,23 @@ All notable changes to **MicSwitch-Revamped** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.11] - 2026-12-27
+
+### Fixed
+- **Lost edits and cross-device contamination on a failed save**: when the device-switch reload's
+  flush save threw, the reload skipped loading the new device's state (the editors stayed stale)
+  while the switch-in-flight guard cleared anyway - so the next edit snapshotted the *previous*
+  device's values under the *new* device's key, and the drained edit was lost. The flush is now
+  failure-tolerant: a failed save logs a warning, re-queues every drained edit under its original
+  device key, and the reload proceeds to load the new state. Applies to the hotkey bindings, the
+  mute-mode / initial-state and the notification-settings pipelines alike.
+- **Notification volume guard protected the wrong endpoint**: playback sounds on the selected
+  output device, but when that device's name was ambiguous or stale (unmatched to exactly one
+  endpoint) the guard fell back to protecting the *default* endpoint - the endpoint actually
+  playing went unguarded, and a genuine user volume change on the default during playback could
+  be reverted. The guard is now skipped in that case (playback still honors the selection); when
+  playback falls back to the default, the default endpoint keeps being guarded as before.
+
 ## [0.1.10] - 2026-12-27
 
 ### Fixed
