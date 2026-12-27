@@ -16,6 +16,10 @@ namespace MicSwitch.MainWindow.ViewModels
         private readonly IImageProvider imageProvider;
         private readonly IOverlayWindowController overlayWindowController;
 
+        // Set by the throttled save pipeline when an emission passed: FlushPendingEdits runs
+        // the save too, so an edit still inside its throttle window is not lost on exit
+        private bool isConfigDirty;
+
         static MicSwitchOverlayViewModel()
         {
             Binder.BindIf(x => x.MicrophoneDeviceController != null && x.MicrophoneDeviceController.Mute.HasValue, x => x.MicrophoneDeviceController.Mute.Value)
@@ -111,6 +115,7 @@ namespace MicSwitch.MainWindow.ViewModels
                             this.ObservableForProperty(x => x.IsEnabled, skipInitial: true).ToUnit(),
                             this.ObservableForProperty(x => x.IsLocked, skipInitial: true).ToUnit())
                         .SkipUntil(WhenLoaded)
+                        .Do(_ => isConfigDirty = true)
                         .Throttle(ConfigPersistence.ThrottlingTimeout)
                         .ObserveOn(uiScheduler)
                         .SubscribeSafe(SaveConfig, Log.HandleUiException)
@@ -136,6 +141,32 @@ namespace MicSwitch.MainWindow.ViewModels
 
         public ICommand ToggleLockStateCommand { get; }
 
+        /// <summary>
+        ///     Persists overlay settings still inside their throttle window. No-op until the
+        ///     overlay has loaded: the save pipeline (and its dirty flag) only starts then, and
+        ///     the UI defaults must not overwrite stored settings before the config is applied.
+        ///     A save that fails transiently is retried once; whatever still fails is logged.
+        /// </summary>
+        public void FlushPendingEdits()
+        {
+            if (!IsLoaded)
+            {
+                return;
+            }
+
+            for (var attempt = 0; attempt < 2 && isConfigDirty; attempt++)
+            {
+                try
+                {
+                    SaveConfig();
+                }
+                catch (Exception e)
+                {
+                    Log.Warn("Failed to flush overlay configuration on exit, the edit stays pending", e);
+                }
+            }
+        }
+
         private void SaveConfig()
         {
             var config = configProvider.ActualConfig.CloneJson();
@@ -144,6 +175,7 @@ namespace MicSwitch.MainWindow.ViewModels
             // Values applied from the config itself (e.g. a config-change reload) serialize
             // identically to it - skip the redundant write and any resulting feedback loop
             ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Overlay configuration");
+            isConfigDirty = false;
         }
 
         private void LoadConfig(MicSwitchOverlayConfig config)

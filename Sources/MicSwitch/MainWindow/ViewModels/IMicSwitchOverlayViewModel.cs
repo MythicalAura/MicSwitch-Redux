@@ -12,5 +12,12 @@ namespace MicSwitch.MainWindow.ViewModels
         OverlayVisibilityMode OverlayVisibilityMode { get; set; }
         
         IMMDeviceController MicrophoneDeviceController { get; set; }
+
+        /// <summary>
+        ///     Persists overlay settings still inside their throttle window. No-op until the
+        ///     overlay has loaded: the save pipeline only starts then, and the UI defaults must
+        ///     not overwrite the stored settings before the config has been applied.
+        /// </summary>
+        void FlushPendingEdits();
     }
 }

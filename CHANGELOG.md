@@ -5,6 +5,42 @@ All notable changes to **MicSwitch-Revamped** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.11] - 2026-12-27
+
+### Fixed
+- **Lost edits and cross-device contamination on a failed save**: when the device-switch reload's
+  flush save threw, the reload skipped loading the new device's state (the editors stayed stale)
+  while the switch-in-flight guard cleared anyway - so the next edit snapshotted the *previous*
+  device's values under the *new* device's key, and the drained edit was lost. The flush is now
+  failure-tolerant: a failed save logs a warning, re-queues every drained edit under its original
+  device key, and the reload proceeds to load the new state. Applies to the hotkey bindings, the
+  mute-mode / initial-state and the notification-settings pipelines alike.
+- **Notification volume guard protected the wrong endpoint**: playback sounds on the selected
+  output device, but when that device's name was ambiguous or stale (unmatched to exactly one
+  endpoint) the guard fell back to protecting the *default* endpoint - the endpoint actually
+  playing went unguarded, and a genuine user volume change on the default during playback could
+  be reverted. The guard is now skipped in that case (playback still honors the selection); when
+  playback falls back to the default, the default endpoint keeps being guarded as before.
+- **Edits stuck after a failed save**: when a throttled save drain failed, its throttle window
+  was consumed by the failure, so the re-queued edits had no trigger left and waited for the next
+  user edit or reload - and were lost if the app exited first. Failed drains now retry on a
+  capped backoff (1s, 2s, 4s, 8s, 16s) before giving up until the next edit, reload or exit; a
+  successful save resets the backoff, and an empty drain resets it too so a stale attempt count
+  cannot carry over. Applies to the hotkey bindings, mute-mode / initial-state and
+  notification-settings pipelines alike.
+- **Pending edits lost on exit**: settings edited within the 250 ms debounce window (or waiting
+  for a retry) were lost when the app exited, since the throttle timers never got to run. The
+  app now flushes every pending edit when exiting: the hotkey, mute-mode / initial-state and
+  notification-settings save buffers, plus the remaining throttled settings still inside their
+  window (the advanced-hotkeys flag, device/volume settings, main-window settings and overlay
+  configuration). A flush save that fails transiently is retried once after the remaining
+  pipelines ran, so their successful saves cannot overwrite the re-queued edits.
+- **"Reset all hotkeys" left the editors stale when its save failed**: the reset discarded the
+  pending edits and wiped the stored bindings, but an exception from its own save skipped the
+  editor reloads - leaving the UI on the discarded bindings while the config still held them.
+  The save now logs a warning and the reloads always run, restoring the persisted state;
+  resetting also discards the pending retry state of the edits it dropped.
+
 ## [0.1.10] - 2026-12-27
 
 ### Fixed
