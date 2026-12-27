@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   playing went unguarded, and a genuine user volume change on the default during playback could
   be reverted. The guard is now skipped in that case (playback still honors the selection); when
   playback falls back to the default, the default endpoint keeps being guarded as before.
+- **Edits stuck after a failed save**: when a throttled save drain failed, its throttle window
+  was consumed by the failure, so the re-queued edits had no trigger left and waited for the next
+  user edit or reload - and were lost if the app exited first. Failed drains now retry on a
+  capped backoff (1s, 2s, 4s, 8s, 16s) before giving up until the next edit, reload or exit; a
+  successful save resets the backoff. Applies to the hotkey bindings, mute-mode / initial-state
+  and notification-settings pipelines alike.
+- **Pending edits lost on exit**: settings edited within the 250 ms debounce window (or waiting
+  for a retry) were lost when the app exited, since the throttle timers never got to run. The
+  app now flushes the pending hotkey, mute-mode / initial-state and notification-settings edits
+  when exiting.
 
 ## [0.1.10] - 2026-12-27
 
