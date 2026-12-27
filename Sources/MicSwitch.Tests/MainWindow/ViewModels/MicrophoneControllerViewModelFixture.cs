@@ -638,15 +638,22 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
         [Test]
         public void ShouldFlushDeviceSettingsOnExit()
         {
-            vm.DeviceId = deviceA;
+            // let the construction-time device/volume throttle drain settle first, so the dirty
+            // flag is clear and the volume change below is the only thing that can set it (a
+            // pre-assigned DeviceId would mark dirty through the same pipeline and mask a
+            // broken volume trigger)
+            Thread.Sleep(DebounceMargin);
+            var savesBefore = configProvider.SaveCount;
 
             bool? persisted = null;
+            int? savesAfter = null;
             using var barrier = new ManualResetEventSlim(false);
             uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
             {
                 vm.VolumeControlIsEnabled = !vm.VolumeControlIsEnabled;
                 vm.FlushPendingEdits();
                 persisted = configProvider.ActualConfig.VolumeControlEnabled == vm.VolumeControlIsEnabled;
+                savesAfter = configProvider.SaveCount;
                 barrier.Set();
                 return Disposable.Empty;
             });
@@ -654,6 +661,36 @@ namespace MicSwitch.Tests.MainWindow.ViewModels
             barrier.Wait(TimeSpan.FromSeconds(5))
                 .ShouldBeTrue("the UI scheduler did not run the edit + flush work item in time");
             persisted.ShouldBe(true);
+            // the flush itself saved synchronously, well before the throttle timer would fire
+            savesAfter.ShouldBe(savesBefore + 1);
+        }
+
+        [Test]
+        public void ShouldFlushDeviceSelectionOnExit()
+        {
+            // same clean-state setup as the volume test: the device selection change alone
+            // must mark the device/volume pipeline dirty
+            Thread.Sleep(DebounceMargin);
+            var savesBefore = configProvider.SaveCount;
+
+            bool? persisted = null;
+            int? savesAfter = null;
+            using var barrier = new ManualResetEventSlim(false);
+            uiScheduler.Schedule(Unit.Default, (scheduler, state) =>
+            {
+                vm.DeviceId = deviceA;
+                vm.FlushPendingEdits();
+                persisted = configProvider.ActualConfig.MicrophoneLineId.LineId == deviceA.LineId;
+                savesAfter = configProvider.SaveCount;
+                barrier.Set();
+                return Disposable.Empty;
+            });
+
+            barrier.Wait(TimeSpan.FromSeconds(5))
+                .ShouldBeTrue("the UI scheduler did not run the edit + flush work item in time");
+            persisted.ShouldBe(true);
+            // the flush itself saved synchronously, well before the throttle timer would fire
+            savesAfter.ShouldBe(savesBefore + 1);
         }
 
         [Test]
