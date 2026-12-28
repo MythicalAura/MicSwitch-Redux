@@ -11,7 +11,7 @@ General Public License, version 3 (AGPL-3.0). The full verbatim license text is 
 MicSwitch
 Copyright (c) Dmitry Farafonov (Xab3r). All rights reserved.
 
-This repository (MythicalAura/MicSwitch-Revamped) is an UNOFFICIAL fork of
+This repository (MythicalAura/MicSwitch-Redux) is an UNOFFICIAL fork of
 iXab3r/MicSwitch (https://github.com/iXab3r/MicSwitch), which is now archived.
 
 The upstream project does not include a license file. No license is granted to the

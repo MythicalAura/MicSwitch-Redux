@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **MicSwitch-Revamped** are documented in this file.
+All notable changes to **MicSwitch-Redux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -40,6 +40,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   editor reloads - leaving the UI on the discarded bindings while the config still held them.
   The save now logs a warning and the reloads always run, restoring the persisted state;
   resetting also discards the pending retry state of the edits it dropped.
+
+### Changed
+- **Rebranded to MicSwitch-Redux**: the repository moved from `MythicalAura/MicSwitch-Revamped`
+  (removed) to `MythicalAura/MicSwitch-Redux`, and the product follows it: the assembly / exe
+  name, installer and package names, the `%APPDATA%` / `%LOCALAPPDATA%` folders, the "Run at
+  login" registry value and the log file names all switch to `MicSwitch-Redux`. Settings from a
+  previous install are not migrated automatically - to keep them, copy
+  `%APPDATA%\MicSwitch-Revamped` to `%APPDATA%\MicSwitch-Redux` before the first run, and
+  uninstall the previous install so the two tray apps cannot overlap.
+- **Update feed repointed**: the in-app update source now resolves against the new repository.
+  Copies installed from the removed repository can no longer auto-update; reinstall from the new
+  releases page to move onto this one.
 
 ## [0.1.10] - 2026-12-27
 
