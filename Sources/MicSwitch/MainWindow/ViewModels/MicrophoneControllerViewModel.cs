@@ -18,6 +18,24 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
     private readonly DeviceScopedSaveBuffer<DeviceHotkeyBindings> pendingHotkeyBindings = new();
     private readonly DeviceScopedSaveBuffer<DeviceModeEdit> pendingModeSettings = new();
 
+    private readonly IScheduler uiScheduler;
+
+    // A failed drain re-queues its edits and schedules a capped-backoff retry: the throttle
+    // window whose drain failed is consumed by the failure, so without a retry the re-queued
+    // edits would wait for the next user edit or reload to be persisted
+    private readonly ConfigSaveRetry hotkeySaveRetry;
+    private readonly ConfigSaveRetry modeSaveRetry;
+
+    // A transiently failed exit flush is retried once after the remaining pipelines ran, so
+    // their successful saves (which clone the config) cannot overwrite the failed pipeline's
+    // re-queued/dirty edits
+    private const int FlushAttempts = 2;
+
+    // Set by the throttled fire-time pipelines when an emission passed: FlushPendingEdits runs
+    // these saves too, so an edit still inside its throttle window is not lost on exit
+    private bool isAdvancedHotkeysFlagDirty;
+    private bool isDeviceSettingsDirty;
+
     // Set while config-driven reloads write their values into the UI: the property emissions those
     // assignments produce are echoes of the config, not user edits, and the save pipelines filter
     // them out instead of scheduling a redundant (or, mid-switch, misdirected) save
@@ -28,6 +46,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
     // a capture made in that window would write them under the new device's key
     private bool isHotkeyEditorReloadPending;
     private bool isModeReloadPending;
+
+    // Set by the exit flush: a save failure during exit has nowhere left to retry, so the
+    // catch skips scheduling another attempt
+    private bool isExiting;
 
     public MicrophoneControllerViewModel(
         IMMCaptureDeviceProvider deviceProvider,
@@ -40,6 +62,9 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
     {
         this.configProvider = configProvider;
         this.hotkeyConfigProvider = hotkeyConfigProvider;
+        this.uiScheduler = uiScheduler;
+        hotkeySaveRetry = new ConfigSaveRetry(uiScheduler, SavePendingHotkeyBindings, Log).AddTo(Anchors);
+        modeSaveRetry = new ConfigSaveRetry(uiScheduler, SavePendingModeSettings, Log).AddTo(Anchors);
 
         // The hotkey editors always show and edit the bindings of the currently selected device
         Hotkey = PrepareDeviceHotkey("Mute/Un-mute microphone (selected device)", x => x.Hotkey, (entry, value) => entry.Hotkey = value);
@@ -165,14 +190,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         // The advanced-hotkeys flag is global rather than per-device: no capture needed - the
         // fire-time read is always the current value, and config-driven echoes are deduped
         this.ObservableForProperty(x => x.IsEnabled, skipInitial: true)
+            .Do(_ => isAdvancedHotkeysFlagDirty = true)
             .Throttle(ConfigPersistence.ThrottlingTimeout)
             .ObserveOn(uiScheduler)
-            .SubscribeSafe(() =>
-            {
-                var hotkeyConfig = hotkeyConfigProvider.ActualConfig.CloneJson();
-                hotkeyConfig.EnableAdvancedHotkeys = IsEnabled;
-                ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, hotkeyConfig, Log, "Advanced hotkeys flag");
-            }, Log.HandleUiException)
+            .SubscribeSafe(SaveAdvancedHotkeysFlag, Log.HandleUiException)
             .AddTo(Anchors);
 
         // The device/volume settings intentionally keep their fire-time read: the microphone
@@ -183,16 +204,10 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
                 this.ObservableForProperty(x => x.DeviceId, skipInitial: true).ToUnit(),
                 this.ObservableForProperty(x => x.Volume, skipInitial: true).ToUnit(),
                 this.ObservableForProperty(x => x.VolumeControlIsEnabled, skipInitial: true).ToUnit())
+            .Do(_ => isDeviceSettingsDirty = true)
             .Throttle(ConfigPersistence.ThrottlingTimeout)
             .ObserveOn(uiScheduler)
-            .SubscribeSafe(() =>
-            {
-                var config = configProvider.ActualConfig.CloneJson();
-                config.MicrophoneLineId = DeviceId;
-                config.VolumeControlEnabled = VolumeControlIsEnabled;
-                config.Volume = VolumeControlIsEnabled ? Volume : null;
-                ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Device / volume settings");
-            }, Log.HandleUiException)
+            .SubscribeSafe(SaveDeviceSettings, Log.HandleUiException)
             .AddTo(Anchors);
 
         if (VolumeControlIsEnabled && configProvider.ActualConfig.Volume != null)
@@ -317,11 +332,82 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         Log.Debug(() => $"Captured per-device hotkey edit for '{DeviceId.LineId}'");
     }
 
+    /// <summary>
+    ///     Persists every edit still pending in this controller: the hotkey/mode save buffers
+    ///     (inside their throttle window or re-queued after a failed drain) and the fire-time
+    ///     advanced-hotkeys/device settings still inside their throttle window. Called by the
+    ///     app on exit: the throttle timers and capped-backoff retries would otherwise never
+    ///     get to run. Pending retries are cancelled; a save that fails transiently is retried
+    ///     once after the remaining pipelines ran, so their successful saves (which clone the
+    ///     config) cannot overwrite the re-queued edits. Whatever still fails after the last
+    ///     attempt stays pending in memory and is logged.
+    /// </summary>
+    public void FlushPendingEdits()
+    {
+        isExiting = true;
+        hotkeySaveRetry.Cancel();
+        modeSaveRetry.Cancel();
+
+        for (var attempt = 0; attempt < FlushAttempts && HasPendingEdits; attempt++)
+        {
+            TryFlush(nameof(SavePendingHotkeyBindings), SavePendingHotkeyBindings);
+            TryFlush(nameof(SavePendingModeSettings), SavePendingModeSettings);
+            if (isAdvancedHotkeysFlagDirty)
+            {
+                TryFlush(nameof(SaveAdvancedHotkeysFlag), SaveAdvancedHotkeysFlag);
+            }
+            if (isDeviceSettingsDirty)
+            {
+                TryFlush(nameof(SaveDeviceSettings), SaveDeviceSettings);
+            }
+        }
+    }
+
+    private bool HasPendingEdits =>
+        pendingHotkeyBindings.HasPending ||
+        pendingModeSettings.HasPending ||
+        isAdvancedHotkeysFlagDirty ||
+        isDeviceSettingsDirty;
+
+    private void TryFlush(string name, Action flush)
+    {
+        try
+        {
+            flush();
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"Failed to flush {name} on exit, the edits stay pending", e);
+        }
+    }
+
+    private void SaveAdvancedHotkeysFlag()
+    {
+        var hotkeyConfig = hotkeyConfigProvider.ActualConfig.CloneJson();
+        hotkeyConfig.EnableAdvancedHotkeys = IsEnabled;
+        ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, hotkeyConfig, Log, "Advanced hotkeys flag");
+        isAdvancedHotkeysFlagDirty = false;
+    }
+
+    private void SaveDeviceSettings()
+    {
+        var config = configProvider.ActualConfig.CloneJson();
+        config.MicrophoneLineId = DeviceId;
+        config.VolumeControlEnabled = VolumeControlIsEnabled;
+        config.Volume = VolumeControlIsEnabled ? Volume : null;
+        ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Device / volume settings");
+        isDeviceSettingsDirty = false;
+    }
+
     private void SavePendingHotkeyBindings()
     {
         var pending = pendingHotkeyBindings.Drain();
         if (pending.Count == 0)
         {
+            // Nothing left to persist (e.g. a reset cleared the buffer while a retry was
+            // scheduled): reset the attempt budget so the next failure starts at the first
+            // delay again instead of continuing from a stale attempt count
+            hotkeySaveRetry.Reset();
             return;
         }
 
@@ -364,7 +450,31 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         }
 
         config.DeviceHotkeys = bindings;
-        ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, config, Log, "Per-device hotkey bindings");
+        try
+        {
+            ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, config, Log, "Per-device hotkey bindings");
+            hotkeySaveRetry.Reset();
+        }
+        catch (Exception e)
+        {
+            // The provider rejected the save: re-queue every drained edit instead of losing it.
+            // The snapshots are the UI state captured at edit time (independent of the editors)
+            // keyed by the device they were made on, so the capped-backoff retry persists them
+            // under the right device. Not rethrown on purpose: the reload must continue to load
+            // the new device's state; a failed flush that left the editors stale while the
+            // switch guard cleared would let the next capture snapshot the previous device's
+            // values under the new device's key
+            foreach (var (lineId, snapshot) in pending)
+            {
+                pendingHotkeyBindings.Capture(lineId, snapshot);
+            }
+
+            Log.Warn($"Failed to save per-device hotkey bindings, re-queued {pending.Count} edit(s) for a retry", e);
+            if (!isExiting)
+            {
+                hotkeySaveRetry.ScheduleNextAttempt();
+            }
+        }
     }
 
     private void ResetAllHotkeys()
@@ -373,6 +483,8 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         // debounce window would otherwise resurrect the entries this reset just wiped when the
         // drain fires. Reset is the latest user intent
         pendingHotkeyBindings.Clear();
+        // The reset supersedes any queued retry of the edits it just discarded
+        hotkeySaveRetry.Reset();
 
         // The mode buffer needs more care: a per-device mode edit lives inside the DeviceHotkeys
         // entry this reset wipes, so it must be discarded like the hotkey edits (a surviving
@@ -385,15 +497,30 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         {
             pendingModeSettings.Capture(lineId, edit);
         }
+        if (!pendingModeSettings.HasPending)
+        {
+            // No spared global edit left to retry: cancel any pending mode retry
+            modeSaveRetry.Reset();
+        }
 
         var config = hotkeyConfigProvider.ActualConfig.CloneJson();
         var hadEntries = config.DeviceHotkeys?.Count > 0;
         config.DeviceHotkeys = new Dictionary<string, DeviceHotkeyBindings>();
         if (hadEntries)
         {
-            // SaveIfChanged rather than a raw Save: an already-empty reset must not emit a
-            // redundant config event (and null -> {} would count as a change)
-            ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, config, Log, "Reset all hotkeys");
+            try
+            {
+                // SaveIfChanged rather than a raw Save: an already-empty reset must not emit a
+                // redundant config event (and null -> {} would count as a change)
+                ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, config, Log, "Reset all hotkeys");
+            }
+            catch (Exception e)
+            {
+                // Same failure-tolerant behavior as the other pipelines: log the failure and
+                // let the reloads below restore the editors to whatever the persisted config
+                // still holds instead of skipping them (the reset itself was not persisted)
+                Log.Warn("Failed to save per-device hotkey reset", e);
+            }
         }
 
         ReloadDeviceHotkeyEditors();
@@ -456,6 +583,9 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
         var pending = pendingModeSettings.Drain();
         if (pending.Count == 0)
         {
+            // Nothing left to persist: reset the attempt budget (same reasoning as the hotkey
+            // pipeline's empty drain)
+            modeSaveRetry.Reset();
             return;
         }
 
@@ -498,7 +628,28 @@ internal sealed class MicrophoneControllerViewModel : MediaControllerBase<MicSwi
             }
         }
 
-        ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, hotkeyConfig, Log, "Mute mode/initial state");
+        try
+        {
+            ConfigPersistence.SaveIfChanged(hotkeyConfigProvider, hotkeyConfig, Log, "Mute mode/initial state");
+            modeSaveRetry.Reset();
+        }
+        catch (Exception e)
+        {
+            // Same failure-tolerant flush as the hotkey pipeline: re-queue the drained edits
+            // (immutable snapshots) so the capped-backoff retry persists them under the right
+            // device, and let the reload continue to load the new device's settings instead of
+            // propagating - a stale UI plus a cleared guard would misdirect the next capture
+            foreach (var (lineId, edit) in pending)
+            {
+                pendingModeSettings.Capture(lineId, edit);
+            }
+
+            Log.Warn($"Failed to save mute mode/initial state edits, re-queued {pending.Count} edit(s) for a retry", e);
+            if (!isExiting)
+            {
+                modeSaveRetry.ScheduleNextAttempt();
+            }
+        }
     }
 
     private void RefreshSelectableDevices()

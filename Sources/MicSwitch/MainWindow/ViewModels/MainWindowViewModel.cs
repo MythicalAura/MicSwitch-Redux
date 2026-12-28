@@ -36,6 +36,13 @@ namespace MicSwitch.MainWindow.ViewModels
         private readonly IApplicationAccessor applicationAccessor;
         private readonly DeviceScopedSaveBuffer<DeviceNotificationEdit> pendingNotificationSettings = new();
 
+        private readonly IScheduler uiScheduler;
+
+        // A failed drain re-queues its edits and schedules a capped-backoff retry: the throttle
+        // window whose drain failed is consumed by the failure, so without a retry the re-queued
+        // edits would wait for the next user edit or reload to be persisted
+        private readonly ConfigSaveRetry notificationSaveRetry;
+
         // Set while ReloadNotificationUi writes the config's values into the UI: the property
         // emissions those assignments produce are echoes of the config, not user edits, and the
         // save pipeline filters them out instead of scheduling a redundant (or, mid-switch,
@@ -46,6 +53,19 @@ namespace MicSwitch.MainWindow.ViewModels
         // has re-populated the selectors for the new device, their values are the previous
         // device's, and a capture made in that window would write them under the new device's key
         private bool isNotificationReloadPending;
+
+        // Set by the exit flush: a save failure during exit has nowhere left to retry, so the
+        // catch skips scheduling another attempt
+        private bool isExiting;
+
+        // A transiently failed exit flush is retried once after the remaining pipeline ran, so
+        // its successful save (which clones the config) cannot overwrite the re-queued/dirty edits
+        private const int FlushAttempts = 2;
+
+        // Set by the throttled main-window-settings pipeline when an emission passed:
+        // FlushPendingEdits runs its save too, so an edit still inside its throttle window is
+        // not lost on exit
+        private bool isMainWindowSettingsDirty;
 
         private static readonly Binder<MainWindowViewModel> Binder = new();
 
@@ -87,6 +107,8 @@ namespace MicSwitch.MainWindow.ViewModels
             this.soundPlayer = soundPlayer;
             this.viewController = viewController;
             this.rng = rng;
+            this.uiScheduler = uiScheduler;
+            notificationSaveRetry = new ConfigSaveRetry(uiScheduler, SavePendingNotificationSettings, Log).AddTo(Anchors);
 
             MicrophoneController = microphoneController.AddTo(Anchors);
             ApplicationUpdater = appUpdater.AddTo(Anchors);
@@ -233,19 +255,10 @@ namespace MicSwitch.MainWindow.ViewModels
                     this.ObservableForProperty(x => x.Top, skipInitial: true).ToUnit(),
                     this.ObservableForProperty(x => x.Left, skipInitial: true).ToUnit(),
                     this.ObservableForProperty(x => x.StartMinimized, skipInitial: true).ToUnit())
+                .Do(_ => isMainWindowSettingsDirty = true)
                 .Throttle(ConfigPersistence.ThrottlingTimeout)
                 .ObserveOn(uiScheduler)
-                .SubscribeSafe(() =>
-                {
-                    var config = configProvider.ActualConfig.CloneJson();
-                    config.StartMinimized = StartMinimized;
-                    config.MinimizeOnClose = MinimizeOnClose;
-                    config.MainWindowBounds = new Rect(Left, Top, Width, Height);
-                    // Config values were applied from the config file itself (e.g. window bounds
-                    // round-trip) - nothing actually changed, skip the redundant write and any
-                    // resulting feedback loop
-                    ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Main configuration");
-                }, Log.HandleUiException)
+                .SubscribeSafe(SaveMainWindowSettings, Log.HandleUiException)
                 .AddTo(Anchors);
 
             viewController.WhenLoaded
@@ -447,6 +460,9 @@ namespace MicSwitch.MainWindow.ViewModels
             var pending = pendingNotificationSettings.Drain();
             if (pending.Count == 0)
             {
+                // Nothing left to persist: reset the attempt budget so the next failure starts
+                // at the first delay again instead of continuing from a stale attempt count
+                notificationSaveRetry.Reset();
                 return;
             }
 
@@ -480,7 +496,81 @@ namespace MicSwitch.MainWindow.ViewModels
                 }
             }
 
-            ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Notification settings");
+            try
+            {
+                ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Notification settings");
+                notificationSaveRetry.Reset();
+            }
+            catch (Exception e)
+            {
+                // Same failure-tolerant flush as the microphone controller pipelines: re-queue
+                // the drained edits (immutable snapshots) so the capped-backoff retry persists
+                // them, and let the reload continue to load the current device's settings
+                // instead of propagating - a stale UI plus a cleared guard would misdirect the
+                // next capture
+                foreach (var (lineId, edit) in pending)
+                {
+                    pendingNotificationSettings.Capture(lineId, edit);
+                }
+
+                Log.Warn($"Failed to save notification settings, re-queued {pending.Count} edit(s) for a retry", e);
+                if (!isExiting)
+                {
+                    notificationSaveRetry.ScheduleNextAttempt();
+                }
+            }
+        }
+
+        /// <summary>
+        ///     Persists every edit still pending in the main window: notification settings in the
+        ///     save buffer (inside their throttle window or re-queued after a failed drain) and
+        ///     the fire-time main-window settings still inside their throttle window. Called by
+        ///     the app on exit: the throttle timers and capped-backoff retries would otherwise
+        ///     never get to run. A pending retry is cancelled; a save that fails transiently is
+        ///     retried once after the remaining pipeline ran, so its successful save (which
+        ///     clones the config) cannot overwrite the re-queued edits.
+        /// </summary>
+        public void FlushPendingEdits()
+        {
+            isExiting = true;
+            notificationSaveRetry.Cancel();
+
+            for (var attempt = 0; attempt < FlushAttempts && HasPendingEdits; attempt++)
+            {
+                TryFlush(nameof(SavePendingNotificationSettings), SavePendingNotificationSettings);
+                if (isMainWindowSettingsDirty)
+                {
+                    TryFlush(nameof(SaveMainWindowSettings), SaveMainWindowSettings);
+                }
+            }
+        }
+
+        private bool HasPendingEdits =>
+            pendingNotificationSettings.HasPending || isMainWindowSettingsDirty;
+
+        private void TryFlush(string name, Action flush)
+        {
+            try
+            {
+                flush();
+            }
+            catch (Exception e)
+            {
+                Log.Warn($"Failed to flush {name} on exit, the edits stay pending", e);
+            }
+        }
+
+        private void SaveMainWindowSettings()
+        {
+            var config = configProvider.ActualConfig.CloneJson();
+            config.StartMinimized = StartMinimized;
+            config.MinimizeOnClose = MinimizeOnClose;
+            config.MainWindowBounds = new Rect(Left, Top, Width, Height);
+            // Config values were applied from the config file itself (e.g. window bounds
+            // round-trip) - nothing actually changed, skip the redundant write and any
+            // resulting feedback loop
+            ConfigPersistence.SaveIfChanged(configProvider, config, Log, "Main configuration");
+            isMainWindowSettingsDirty = false;
         }
 
         public WindowState WindowState { get; set; }

@@ -10,6 +10,34 @@ using PoeShared.Audio.Services;
 
 namespace MicSwitch.Services
 {
+    /// <summary>
+    ///     Which endpoint the notification playback's volume guard (<see cref="EndpointVolumeGuard"/>)
+    ///     should protect: the guard must protect the endpoint the sound actually plays on, or
+    ///     nothing at all when that endpoint cannot be identified - guarding a different endpoint
+    ///     would protect the wrong one and could revert a genuine user volume change mid-playback
+    /// </summary>
+    internal enum VolumeGuardTarget
+    {
+        /// <summary>
+        ///     Playback sounds on the waveOut mapper's default endpoint (deviceNumber <= 0: the
+        ///     CoreAudioOnly marker or the default device): guard the default render endpoint
+        /// </summary>
+        Default,
+
+        /// <summary>
+        ///     Playback sounds on the selected endpoint and its name identified exactly one
+        ///     endpoint: guard that endpoint
+        /// </summary>
+        Selected,
+
+        /// <summary>
+        ///     Playback sounds on the selected endpoint but its name identified no unique endpoint
+        ///     (ambiguous/duplicate friendly names, stale stored name): skip the guard - the
+        ///     playing endpoint cannot be identified
+        /// </summary>
+        Skip
+    }
+
     internal sealed class NotificationSoundPlayer : DisposableReactiveObject, INotificationSoundPlayer
     {
         private static readonly IFluentLog Log = typeof(NotificationSoundPlayer).PrepareLogger();
@@ -72,15 +100,17 @@ namespace MicSwitch.Services
 
                 // Guard the endpoint the notification actually sounds on for the whole playback,
                 // because the audio stack on some machines resets its master volume when a playback
-                // session starts (see EndpointVolumeGuard). That is the selected device when it
-                // resolves and is played directly; when playback falls back to the waveOut mapper's
-                // default (deviceNumber <= 0: the CoreAudioOnly marker or the default device), the
-                // default render endpoint is what plays and must be guarded instead
+                // session starts (see EndpointVolumeGuard). Playback sounds on the selected endpoint
+                // when it has a waveOut device number, and on the waveOut mapper's default otherwise
+                // (deviceNumber <= 0: the CoreAudioOnly marker or the default device)
                 using var deviceEnumerator = new MMDeviceEnumerator();
-                var renderEndpoint = deviceNumber <= 0
-                    ? deviceEnumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia)
-                    : ResolveRenderEndpoint(deviceEnumerator, deviceName)
-                      ?? deviceEnumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                var resolvedEndpoint = deviceNumber > 0 ? ResolveRenderEndpoint(deviceEnumerator, deviceName) : null;
+                var renderEndpoint = ResolveVolumeGuardTarget(deviceNumber, resolvedEndpoint != null) switch
+                {
+                    VolumeGuardTarget.Default => deviceEnumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia),
+                    VolumeGuardTarget.Selected => resolvedEndpoint,
+                    _ => null
+                };
 
                 // Always the legacy waveOut mapper, the same path the notification preview uses:
                 // starting a WASAPI session on some machines (USB audio drivers, virtual-audio
@@ -93,10 +123,22 @@ namespace MicSwitch.Services
                         $"Output '{deviceName}' is not exposed by the waveOut mapper, playing on the default device instead");
                 }
 
+                if (renderEndpoint == null)
+                {
+                    // The selected endpoint's name identified no unique endpoint (ambiguous or
+                    // stale): the sound still plays on the selected device number, but there is no
+                    // endpoint to guard. Guarding the default instead would protect the wrong
+                    // endpoint and could revert a genuine user volume change to the default
+                    // mid-playback
+                    Log.Debug(
+                        $"Output '{deviceName}' cannot be matched to exactly one endpoint, playing on device number {deviceNumber} without the volume guard");
+                }
+
                 // The guard is released (restoring the volume if anything moved it) before the endpoint
-                // itself is, so the restore never touches a disposed device
+                // itself is, so the restore never touches a disposed device. With the guard skipped
+                // (renderEndpoint null) both using statements are no-ops
                 using (renderEndpoint)
-                using (var volumeGuard = new EndpointVolumeGuard(renderEndpoint, Log))
+                using (var volumeGuard = renderEndpoint == null ? null : new EndpointVolumeGuard(renderEndpoint, Log))
                 {
                     using var waveOut = new WaveOut(WaveCallbackInfo.FunctionCallback());
                     waveOut.DeviceNumber = deviceNumber > 0 ? deviceNumber : DefaultWaveOutDeviceNumber;
@@ -195,6 +237,26 @@ namespace MicSwitch.Services
         }
 
         /// <summary>
+        ///     Which endpoint the volume guard should protect for a playback that sounds on
+        ///     <paramref name="deviceNumber"/>: the waveOut mapper's default when playback falls
+        ///     back to it (deviceNumber <= 0: the CoreAudioOnly marker or the default device), the
+        ///     selected endpoint when its name resolved to exactly one, and nothing when it did
+        ///     not - the sound still plays on the selected device number, but guarding the default
+        ///     instead would protect the wrong endpoint and could revert a genuine user volume
+        ///     change to the default mid-playback. Extracted so the decision is testable without
+        ///     live audio endpoints.
+        /// </summary>
+        internal static VolumeGuardTarget ResolveVolumeGuardTarget(int deviceNumber, bool selectedEndpointResolved)
+        {
+            if (deviceNumber <= 0)
+            {
+                return VolumeGuardTarget.Default;
+            }
+
+            return selectedEndpointResolved ? VolumeGuardTarget.Selected : VolumeGuardTarget.Skip;
+        }
+
+        /// <summary>
         ///     Index of the render endpoint whose friendly name matches the selected device name:
         ///     an exact (case-insensitive) match first, then the bidirectional prefix rule the
         ///     output-device list uses via <see cref="NotificationOutputDevices.DeviceNamesMatch"/>.
@@ -206,8 +268,9 @@ namespace MicSwitch.Services
         ///     A name that matches more than one endpoint (duplicate friendly names, or a stored
         ///     name that is a prefix of several) is ambiguous: no endpoint can be identified
         ///     reliably, so the match is rejected (-1) instead of guessed by COM enumeration
-        ///     order - the guard then protects the default endpoint, the same deterministic
-        ///     fallback as the no-match case.
+        ///     order. <see cref="ResolveVolumeGuardTarget"/> then decides what the guard does with
+        ///     the unidentifiable selection: it is skipped for a real device number (the sound
+        ///     plays on it regardless) rather than guarding the default endpoint.
         /// </summary>
         internal static int FindRenderEndpointMatch(IReadOnlyList<string> friendlyNames, string deviceName)
         {

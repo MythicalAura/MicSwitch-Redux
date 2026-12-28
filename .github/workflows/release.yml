@@ -118,14 +118,14 @@ jobs:
             '<?xml version="1.0" encoding="utf-8"?>',
             '<package xmlns="http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd">',
             '  <metadata>',
-            '    <id>MicSwitch-Revamped</id>',
+            '    <id>MicSwitch-Redux</id>',
             "    <version>$env:VERSION</version>",
-            '    <title>MicSwitch-Revamped</title>',
+            '    <title>MicSwitch-Redux</title>',
             '    <authors>MythicalAura</authors>',
             '    <owners>MythicalAura</owners>',
             '    <requireLicenseAcceptance>false</requireLicenseAcceptance>',
-            '    <projectUrl>https://github.com/MythicalAura/MicSwitch-Revamped</projectUrl>',
-            '    <iconUrl>https://raw.githubusercontent.com/MythicalAura/MicSwitch-Revamped/main/Sources/MicSwitch/Resources/microphoneEnabled.ico</iconUrl>',
+            '    <projectUrl>https://github.com/MythicalAura/MicSwitch-Redux</projectUrl>',
+            '    <iconUrl>https://raw.githubusercontent.com/MythicalAura/MicSwitch-Redux/main/Sources/MicSwitch/Resources/microphoneEnabled.ico</iconUrl>',
             '    <description>Audio tool designed for muting/unmuting your microphone via predefined systemwide hotkeys</description>',
             '    <tags>microphone control mute unmute switch toggle overlay</tags>',
             '  </metadata>',
@@ -134,13 +134,13 @@ jobs:
             '  </files>',
             '</package>'
           )
-          Set-Content -Path packaging/MicSwitch-Revamped.nuspec -Value $lines -Encoding UTF8
+          Set-Content -Path packaging/MicSwitch-Redux.nuspec -Value $lines -Encoding UTF8
 
       - name: Pack application nupkg
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path packaging/packed | Out-Null
-          ./nuget.exe pack packaging/MicSwitch-Revamped.nuspec -OutputDirectory packaging/packed -NonInteractive
+          ./nuget.exe pack packaging/MicSwitch-Redux.nuspec -OutputDirectory packaging/packed -NonInteractive
           if ($LASTEXITCODE -ne 0) { throw "nuget pack failed with exit code $LASTEXITCODE" }
 
       - name: Releasify (Setup.exe + RELEASES + full nupkg)
@@ -150,7 +150,7 @@ jobs:
         run: |
           $workspace = $env:GITHUB_WORKSPACE
           New-Item -ItemType Directory -Force -Path "$workspace\packaging\release" | Out-Null
-          $nupkg = "$workspace\packaging\packed\MicSwitch-Revamped.$env:VERSION.nupkg"
+          $nupkg = "$workspace\packaging\packed\MicSwitch-Redux.$env:VERSION.nupkg"
           $squirrel = Get-ChildItem "$workspace\squirrel-tools" -Recurse -Filter "Squirrel.exe" -ErrorAction SilentlyContinue |
             Select-Object -First 1 -ExpandProperty FullName
           Write-Host "squirrel exe: [$squirrel]"
@@ -176,9 +176,9 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $setupExe = "packaging/release/MicSwitch-RevampedSetup.$env:VERSION.exe"
+          $setupExe = "packaging/release/MicSwitch-ReduxSetup.$env:VERSION.exe"
           Move-Item packaging/release/Setup.exe $setupExe
-          $nupkg = "packaging/release/MicSwitch-Revamped-$env:VERSION-full.nupkg"
+          $nupkg = "packaging/release/MicSwitch-Redux-$env:VERSION-full.nupkg"
           $releases = Get-Content packaging/release/RELEASES -Raw
           if ($releases -notmatch '^([A-F0-9]{40})\s+(\S+)\s+(\d+)') { throw "Unexpected RELEASES content: $releases" }
           if ($Matches[2] -ne (Split-Path $nupkg -Leaf)) { throw "RELEASES references '$($Matches[2])', expected '$(Split-Path $nupkg -Leaf)'" }
@@ -200,7 +200,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a $env:TAG ${{ github.sha }} -m "MicSwitch-Revamped v$env:VERSION"
+          git tag -a $env:TAG ${{ github.sha }} -m "MicSwitch-Redux v$env:VERSION"
           if ($LASTEXITCODE -ne 0) { throw "git tag failed (exit code $LASTEXITCODE)" }
           git push origin "refs/tags/$env:TAG"
           if ($LASTEXITCODE -ne 0) { throw "pushing the tag failed (exit code $LASTEXITCODE)" }
@@ -225,6 +225,6 @@ jobs:
               Write-Host "::warning title=Missing changelog section::No '## [$env:VERSION]' section found in CHANGELOG.md - publishing with a generic note; add the section for this version."
               $notes = "See the commit history for the changes in this release."
           }
-          $notes += "`n`n---`nInstall: MicSwitch-RevampedSetup.$env:VERSION.exe (per-user install, no admin rights required). The in-app updater picks up this release automatically."
-          gh release create $env:TAG packaging/release/MicSwitch-RevampedSetup.$env:VERSION.exe packaging/release/MicSwitch-Revamped-$env:VERSION-full.nupkg packaging/release/RELEASES --title "MicSwitch-Revamped v$env:VERSION" --notes $notes
+          $notes += "`n`n---`nInstall: MicSwitch-ReduxSetup.$env:VERSION.exe (per-user install, no admin rights required). The in-app updater picks up this release automatically."
+          gh release create $env:TAG packaging/release/MicSwitch-ReduxSetup.$env:VERSION.exe packaging/release/MicSwitch-Redux-$env:VERSION-full.nupkg packaging/release/RELEASES --title "MicSwitch-Redux v$env:VERSION" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit code $LASTEXITCODE)" }

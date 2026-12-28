@@ -4,7 +4,7 @@
     <TargetFramework>net10.0-windows10.0.20348.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-    <AssemblyName>MicSwitch-Revamped</AssemblyName>
+    <AssemblyName>MicSwitch-Redux</AssemblyName>
     <OutputPath>..\bin</OutputPath>
     <Copyright>Copyright © Xab3r 2021</Copyright>
     <UseWPF>true</UseWPF>
@@ -19,11 +19,11 @@
     <ApplicationManifest>MicSwitch.exe.manifest</ApplicationManifest>
     <ApplicationIcon>Resources\microphoneEnabled.ico</ApplicationIcon>
     <Authors>Xab3r</Authors>
-    <PackageProjectUrl>https://github.com/MythicalAura/MicSwitch-Revamped</PackageProjectUrl>
+    <PackageProjectUrl>https://github.com/MythicalAura/MicSwitch-Redux</PackageProjectUrl>
     <RepositoryType>git</RepositoryType>
-    <RepositoryUrl>https://github.com/MythicalAura/MicSwitch-Revamped</RepositoryUrl>
+    <RepositoryUrl>https://github.com/MythicalAura/MicSwitch-Redux</RepositoryUrl>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <Title>MicSwitch-Revamped</Title>
+    <Title>MicSwitch-Redux</Title>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
     <!-- Debug builds run unelevated (asInvoker) so launching/stopping the app during development

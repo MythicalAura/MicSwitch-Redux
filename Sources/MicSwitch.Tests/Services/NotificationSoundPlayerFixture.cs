@@ -14,8 +14,9 @@ namespace MicSwitch.Tests.Services
     ///     Tests for <see cref="NotificationSoundPlayer"/> decision logic that does not need live
     ///     audio hardware: the notification cache, the skip rules (unknown/empty wave data), the
     ///     cancellation contract (a cancelled token never reaches the playback delegate, so no COM
-    ///     endpoint is touched) and the waveOut device-number resolution. Actual WaveOut playback
-    ///     needs live endpoints and is covered by the isolated smoke run instead.
+    ///     endpoint is touched), the waveOut device-number resolution, the endpoint-name matching
+    ///     and the volume-guard target decision. Actual WaveOut playback needs live endpoints and
+    ///     is covered by the isolated smoke run instead.
     /// </summary>
     [TestFixture]
     public class NotificationSoundPlayerFixture
@@ -174,8 +175,9 @@ namespace MicSwitch.Tests.Services
         public void ShouldRejectAmbiguousEndpointMatchesInsteadOfGuessingByOrder()
         {
             // duplicate friendly names: two endpoints answer to the same name; picking either
-            // by COM enumeration order would be a coin toss, so the match is rejected (-1) and
-            // the guard falls back to the default endpoint - the same fallback as no match
+            // by COM enumeration order would be a coin toss, so the match is rejected (-1) -
+            // ResolveVolumeGuardTarget then skips the guard for the unidentifiable selection
+            // instead of protecting the default endpoint
             NotificationSoundPlayer
                 .FindRenderEndpointMatch(
                     new[] {"Speakers (Realtek Audio)", "Speakers (Realtek Audio)"},
@@ -206,6 +208,45 @@ namespace MicSwitch.Tests.Services
             NotificationSoundPlayer
                 .FindRenderEndpointMatch(new[] {"Headphones (USB)", "Speakers (Realtek Audio)"}, "Speakers (Real")
                 .ShouldBe(1);
+        }
+
+        [Test]
+        public void ShouldGuardTheDefaultEndpointWhenPlaybackFallsBackToIt()
+        {
+            // deviceNumber <= 0: the CoreAudioOnly marker (0) or the default device (-1) - the
+            // sound plays on the waveOut mapper's default, so the default render endpoint is what
+            // must be guarded, whatever the selected name resolved to
+            NotificationSoundPlayer
+                .ResolveVolumeGuardTarget(0, selectedEndpointResolved: false)
+                .ShouldBe(VolumeGuardTarget.Default);
+            NotificationSoundPlayer
+                .ResolveVolumeGuardTarget(0, selectedEndpointResolved: true)
+                .ShouldBe(VolumeGuardTarget.Default);
+            NotificationSoundPlayer
+                .ResolveVolumeGuardTarget(-1, selectedEndpointResolved: false)
+                .ShouldBe(VolumeGuardTarget.Default);
+        }
+
+        [Test]
+        public void ShouldGuardTheSelectedEndpointWhenItsNameResolves()
+        {
+            // a real selection whose name matched exactly one endpoint: that endpoint is what
+            // plays, so it is what gets guarded
+            NotificationSoundPlayer
+                .ResolveVolumeGuardTarget(3, selectedEndpointResolved: true)
+                .ShouldBe(VolumeGuardTarget.Selected);
+        }
+
+        [Test]
+        public void ShouldSkipTheGuardWhenTheSelectedEndpointCannotBeIdentified()
+        {
+            // a real selection whose name is ambiguous or stale: the sound still plays on the
+            // selected device number, but the playing endpoint cannot be identified - guarding
+            // the default instead would protect the wrong endpoint and could revert a genuine
+            // user volume change to the default mid-playback, so the guard is skipped
+            NotificationSoundPlayer
+                .ResolveVolumeGuardTarget(3, selectedEndpointResolved: false)
+                .ShouldBe(VolumeGuardTarget.Skip);
         }
     }
 }

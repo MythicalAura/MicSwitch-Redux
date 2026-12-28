@@ -1,14 +1,14 @@
-# MicSwitch-Revamped
+# MicSwitch-Redux
 
-[![Build](https://github.com/MythicalAura/MicSwitch-Revamped/actions/workflows/build.yml/badge.svg)](https://github.com/MythicalAura/MicSwitch-Revamped/actions/workflows/build.yml)
-[![Version](https://img.shields.io/github/v/release/MythicalAura/MicSwitch-Revamped?label=version&color=blue)](https://github.com/MythicalAura/MicSwitch-Revamped/releases/latest)
-![Downloads](https://img.shields.io/github/downloads/MythicalAura/MicSwitch-Revamped/total)
-![Last commit](https://img.shields.io/github/last-commit/MythicalAura/MicSwitch-Revamped)
+[![Build](https://github.com/MythicalAura/MicSwitch-Redux/actions/workflows/build.yml/badge.svg)](https://github.com/MythicalAura/MicSwitch-Redux/actions/workflows/build.yml)
+[![Version](https://img.shields.io/github/v/release/MythicalAura/MicSwitch-Redux?label=version&color=blue)](https://github.com/MythicalAura/MicSwitch-Redux/releases/latest)
+![Downloads](https://img.shields.io/github/downloads/MythicalAura/MicSwitch-Redux/total)
+![Last commit](https://img.shields.io/github/last-commit/MythicalAura/MicSwitch-Redux)
 ![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20x64-0078D6?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
-MicSwitch-Revamped is a lightweight Windows tray application that mutes & unmutes each
+MicSwitch-Redux is a lightweight Windows tray application that mutes & unmutes each
 microphone through system-wide hotkeys. The mute state applies to every application
 that uses the microphone — chat clients, voice apps and games alike — so a single hotkey
 keeps everywhere you speak consistently muted or live.
@@ -61,22 +61,22 @@ application:
 
 ## 📦 Getting started
 
-Prebuilt installers are published on the [Releases page](https://github.com/MythicalAura/MicSwitch-Revamped/releases)
-(`MicSwitch-RevampedSetup.<version>.exe`, per-user install, no admin rights required). The
+Prebuilt installers are published on the [Releases page](https://github.com/MythicalAura/MicSwitch-Redux/releases)
+(`MicSwitch-ReduxSetup.<version>.exe`, per-user install, no admin rights required). The
 in-app updater picks up releases automatically; you can also update manually by running the
 new Setup.exe.
 
 Building from source takes a few minutes:
 
-1. `git clone https://github.com/MythicalAura/MicSwitch-Revamped.git`
-2. `cd MicSwitch-Revamped`
+1. `git clone https://github.com/MythicalAura/MicSwitch-Redux.git`
+2. `cd MicSwitch-Redux`
 3. `git submodule update --init`
 4. `powershell -ExecutionPolicy Bypass -File PatchPropertyBinder.ps1`
 5. `powershell -ExecutionPolicy Bypass -File PatchPoeEyeRestart.ps1`
 6. `InitSymlinks.cmd`
 7. `dotnet build Sources/MicSwitch/MicSwitch.csproj`
 
-Run the result: `Sources\bin\MicSwitch-Revamped.exe`.
+Run the result: `Sources\bin\MicSwitch-Redux.exe`.
 
 **Requirements:** Windows 10 x64 or later, and the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
@@ -89,11 +89,11 @@ Notes:
 Development builds can run without touching an installed release's configuration:
 
 ```
-MicSwitch-Revamped.exe -p dev
+MicSwitch-Redux.exe -p dev
 ```
 
 Any profile other than the defaults (`release`/`debug`) enables isolated mode: configuration
-and logs are stored under `%APPDATA%\MicSwitch-Revamped\<profile>`, auto-update and "Run at login"
+and logs are stored under `%APPDATA%\MicSwitch-Redux\<profile>`, auto-update and "Run at login"
 are disabled, and the window title is marked `[ISOLATED:<profile>]`. Only one instance runs
 at a time; close an installed release before testing an isolated build so the two do not
 compete for the global hotkey.
@@ -116,9 +116,9 @@ documented in [NOTICE.md](NOTICE.md).
 
 ## 💬 Feedback
 
-Open an issue in the [issue tracker](https://github.com/MythicalAura/MicSwitch-Revamped/issues).
+Open an issue in the [issue tracker](https://github.com/MythicalAura/MicSwitch-Redux/issues).
 
 ## 🙏 Credits
 
 - Original author: **Dmitry Farafonov (Xab3r)** — [MicSwitch](https://github.com/iXab3r/MicSwitch)
-- Fork maintainer: **MythicalAura** — [MicSwitch-Revamped](https://github.com/MythicalAura/MicSwitch-Revamped)
+- Fork maintainer: **MythicalAura** — [MicSwitch-Redux](https://github.com/MythicalAura/MicSwitch-Redux)
