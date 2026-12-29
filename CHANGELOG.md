@@ -5,6 +5,28 @@ All notable changes to **MicSwitch-Redux** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.12] - 2026-12-28
+
+### Fixed
+- **Stray "7-Zip" desktop/Start Menu shortcut created on install**: the Squirrel installer
+  creates desktop/Start Menu shortcuts for *every* top-level executable in the app directory
+  when the app's own executable does not advertise Squirrel awareness in a way its stock
+  detector can read - the `SquirrelAwareVersion` attribute lives in the sibling `.dll`, but a
+  .NET app exposes a native apphost `.exe`, so the detector sees nothing and falls back to
+  shortcutting every `.exe` it finds. PoeEye's `PoeShared.Native` shipped `7za.exe` at that
+  top level, so the fallback also shortcut it - named from 7za's PE metadata ("7-Zip" by
+  "Igor Pavlov") and pointing at a nonexistent root-level `7za.exe`. The helper now ships
+  under a `native\` subfolder (PoeEye fork, branch `fix/squirrel-shortcuts`, commit
+  `efca7393`); `SevenZipWrapper` resolves the new layout and still honors a legacy root-level
+  copy, so existing installations keep working.
+
+### Changed
+- **Dependency sources repointed to the MythicalDepot forks**: all three submodules (PoeEye,
+  PropertyBinder, gong-wpf-dragdrop) now track their public forks under MythicalDepot instead
+  of iXab3r's repositories. The stale `branch = MicSwitch` pin is dropped - the
+  superproject-recorded submodule SHAs are now the single source of truth, and the PoeEye
+  pointer advances to the 7za shortcut fix above.
+
 ## [0.1.11] - 2026-12-27
 
 ### Fixed
