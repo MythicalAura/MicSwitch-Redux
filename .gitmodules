@@ -1,10 +1,14 @@
+# Module sources are public forks under MythicalDepot (mirrors of iXab3r's
+# repositories, plus the PoeEye 7za shortcut fix - CHANGELOG 0.1.12).
+# No 'branch' pins: the superproject-recorded submodule SHAs are the single
+# source of truth; branch tips drift away from them (the old 'branch =
+# MicSwitch' tip predated the recorded pin by two years).
 [submodule "Submodules/PoeEye"]
 	path = Submodules/PoeEye
-	url = https://github.com/iXab3r/PoeEye.git
-	branch = MicSwitch
+	url = https://github.com/MythicalDepot/PoeEye.git
 [submodule "Submodules/PropertyBinder"]
 	path = Submodules/PropertyBinder
-	url = https://github.com/iXab3r/PropertyBinder.git
+	url = https://github.com/MythicalDepot/PropertyBinder.git
 [submodule "Submodules/gong-wpf-dragdrop"]
 	path = Submodules/gong-wpf-dragdrop
-	url = https://github.com/iXab3r/gong-wpf-dragdrop.git
+	url = https://github.com/MythicalDepot/gong-wpf-dragdrop.git
