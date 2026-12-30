@@ -5,6 +5,20 @@ All notable changes to **MicSwitch-Redux** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.13] - 2026-12-31
+
+### Fixed
+- **Mic state shown stale after waking the PC from sleep**: the mute/volume display was driven
+  solely by the audio endpoint's volume notifications, and those are not guaranteed to arrive -
+  around a sleep/resume transition the driver can reset the endpoint state silently, so the app
+  kept showing the pre-sleep state (e.g. "unmuted") while the mic was actually muted, and only a
+  manual mute/unmute cycle re-synced it. Each bound device controller now re-reads the live device
+  state every second as a safety net (merged alongside the notification stream, which keeps its
+  immediate behavior); a change is raised to the UI only after two consecutive polls agree on the
+  same differing value, so the post-resume endpoint flap cannot flicker the display or replay the
+  per-device notification sounds. This also heals any other missed-notification desync (hardware
+  mute buttons, changes made outside the Windows volume API).
+
 ## [0.1.12] - 2026-12-28
 
 ### Fixed
