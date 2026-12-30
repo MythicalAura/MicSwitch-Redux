@@ -10,7 +10,7 @@ using System.Windows;
 [assembly: InternalsVisibleTo("DynamicProxyGenAssembly2")]
 
 [assembly: AssemblyProduct("MicSwitch-Redux")]
-[assembly: AssemblyVersion("0.1.12.0")]
-[assembly: AssemblyFileVersion("0.1.12.0")]
+[assembly: AssemblyVersion("0.1.13.0")]
+[assembly: AssemblyFileVersion("0.1.13.0")]
 [assembly: AssemblyMetadata("SquirrelAwareVersion", "1")]
 [assembly: System.Runtime.Versioning.SupportedOSPlatformAttribute("Windows10.0.20348.0")]
